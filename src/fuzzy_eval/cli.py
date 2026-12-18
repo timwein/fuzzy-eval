@@ -24,8 +24,10 @@ from fuzzy_eval.config import (
     load_defaults,
     load_models,
 )
+from fuzzy_eval.grading.ingest import Winner, ingest
+from fuzzy_eval.grading.page import build_grading
 from fuzzy_eval.io.data_repo import DataPathError, DataRepo, data_dir_from_env, open_data_repo
-from fuzzy_eval.io.results import run_dir
+from fuzzy_eval.io.results import find_run, run_dir
 from fuzzy_eval.io.snapshots import add_snapshot
 from fuzzy_eval.runner.client import AnthropicClient, Client, ClientError
 from fuzzy_eval.runner.cost import Estimate, approximate_tokens, estimate
@@ -40,8 +42,10 @@ MARK_READY = "Inputs complete; set `status: ready` to include in runs"
 
 snapshot_app = typer.Typer(no_args_is_help=True, help="Manage frozen input snapshots.")
 cost_app = typer.Typer(no_args_is_help=True, help="Price a run before making it.")
+grade_app = typer.Typer(no_args_is_help=True, help="Blind side-by-side grading.")
 app.add_typer(snapshot_app, name="snapshot")
 app.add_typer(cost_app, name="cost")
+app.add_typer(grade_app, name="grade")
 
 SuiteOption = Annotated[str, typer.Option("--suite", help="The module whose tasks to run.")]
 ModelsOption = Annotated[
@@ -63,6 +67,11 @@ SamplesOption = Annotated[
 def fail(message: str, code: int = 1) -> typer.Exit:
     typer.secho(f"error: {message}", fg=typer.colors.RED, err=True)
     return typer.Exit(code)
+
+
+def count(number: int, noun: str) -> str:
+    """'1 pair', '3 pairs'."""
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def console() -> Console:
@@ -134,18 +143,17 @@ def privacy_check(
 
     for finding in findings:
         typer.echo(str(finding))
-    scope = "staged files" if staged else "files"
+    scope = count(checked, "staged file" if staged else "file")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:
-        noun = "finding" if len(findings) == 1 else "findings"
         typer.secho(
-            f"privacy-check FAILED: {len(findings)} {noun} in {checked} {scope}",
+            f"privacy-check FAILED: {count(len(findings), 'finding')} in {scope}",
             fg=typer.colors.RED,
             err=True,
         )
         raise typer.Exit(1)
-    typer.echo(f"privacy-check passed: {checked} {scope}, no findings")
+    typer.echo(f"privacy-check passed: {scope}, no findings")
 
 
 @app.command()
@@ -187,8 +195,7 @@ def validate() -> None:
         out.print(f"{path}: {NOT_BUILT}")
     if loaded.issues:
         print_issues(loaded)
-        noun = "issue" if len(loaded.issues) == 1 else "issues"
-        raise fail(f"validation found {len(loaded.issues)} {noun}")
+        raise fail(f"validation found {count(len(loaded.issues), 'issue')}")
     out.print("No issues.")
 
 
@@ -223,7 +230,8 @@ def snapshot_add(
     if markable:
         typer.echo(f"{MARK_READY}: " + ", ".join(markable))
     if waiting:
-        typer.echo(f"{waiting} other tasks that use this input are still waiting on something")
+        others = count(waiting, "other task")
+        typer.echo(f"{others} using this input still cannot run; `fe validate` says why")
 
 
 def make_plan(
@@ -246,7 +254,7 @@ def make_plan(
     except ConfigError as exc:
         raise fail(str(exc)) from exc
     if plan.skipped:
-        typer.echo(f"Skipped {len(plan.skipped)} tasks that cannot run yet:", err=True)
+        typer.echo(f"Skipped {count(len(plan.skipped), 'task')} that cannot run yet:", err=True)
         for item in plan.skipped:
             reasons = "; ".join(item.reasons)
             typer.echo(f"  {item.task_id} v{item.task_version}: {reasons}", err=True)
@@ -413,7 +421,7 @@ def run(
         f"{' (mock client: no real spend)' if mock else ''}."
     )
     if summary.note:
-        typer.echo(f"Note: {summary.note}. {len(summary.not_run)} calls were not sent.")
+        typer.echo(f"Note: {summary.note}. Not sent: {count(len(summary.not_run), 'call')}.")
     if totals.model_id_mismatches:
         typer.echo(
             f"Warning: {totals.model_id_mismatches} calls were answered by a model ID other "
@@ -422,3 +430,96 @@ def run(
     typer.echo(f"Records: {run_dir(results_dir, summary.run_id)}")
     if summary.status != "completed" or totals.errors:
         raise typer.Exit(1)
+
+
+RunOption = Annotated[
+    str | None,
+    typer.Option("--run", help="Run ID. Default: the latest real run that has what is needed."),
+]
+
+
+@grade_app.command("build")
+def grade_build(
+    compare: Annotated[
+        tuple[str, str],
+        typer.Option(
+            "--compare",
+            metavar="BASELINE CANDIDATE",
+            help="The two models to compare. The score is the second one's win rate.",
+        ),
+    ],
+    run: RunOption = None,
+    tasks: Annotated[
+        str | None, typer.Option("--tasks", help="Comma-separated task IDs to include.")
+    ] = None,
+) -> None:
+    """Build the blind grading page for two models' outputs from one run."""
+    repo = writable_repo()
+    try:
+        registry = load_models()
+        defaults = load_defaults()
+        baseline, candidate = (registry.resolve(name) for name in compare)
+        summary, records = find_run(repo.results_dir, run, [baseline.id, candidate.id])
+        only = {name.strip() for name in tasks.split(",") if name.strip()} if tasks else None
+        built = build_grading(
+            load_data(repo),
+            repo.results_dir,
+            summary.run_id,
+            records,
+            baseline,
+            candidate,
+            grader=defaults.grader,
+            only=only,
+        )
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+
+    selection = built.selection
+    typer.echo(
+        f"Grading {built.grading_id}: {count(len(selection.pairs), 'pair')} "
+        f"from run {summary.run_id}"
+    )
+    if summary.config.mock:
+        typer.echo("note: this run used the mock client, so its grades are left out of reports")
+    if summary.status != "completed":
+        typer.echo(f"note: the run is {summary.status}; some of its calls were never made")
+    if selection.left_out:
+        typer.echo(f"Left out ({len(selection.left_out)}):")
+        for label, reason in selection.left_out:
+            typer.echo(f"  {label}: {reason}")
+    if selection.other_methods:
+        typer.echo(
+            f"Not on the page, because graded another way: {count(selection.other_methods, 'task')}"
+        )
+    for warning in selection.warnings:
+        typer.echo(f"warning: {warning}")
+    typer.echo(f"Page: {built.page_path}")
+    typer.echo(f"Key:  {built.key_path} (says which model is A and B; do not open it first)")
+    typer.echo("Open the page in a browser, grade, download the grades, then `fe grade ingest`.")
+
+
+@grade_app.command("ingest")
+def grade_ingest(
+    file: Annotated[Path, typer.Argument(help="The grades file downloaded from the page.")],
+    replace: Annotated[
+        bool, typer.Option("--replace", help="Overwrite grades already stored for this page.")
+    ] = False,
+) -> None:
+    """Validate a downloaded grades file and store it under the data repo's results/grades/."""
+    repo = writable_repo()
+    try:
+        result = ingest(repo.results_dir, file, replace=replace)
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    graded = {item.grade.pair_id for item in result.judged}
+    missing = [item.pair_id for item in result.key.items if item.pair_id not in graded]
+    ties = sum(1 for item in result.judged if item.winner is Winner.TIE)
+    state = "Stored" if result.changed else "Already stored, unchanged:"
+    typer.echo(
+        f"{state} grades for {result.grades.grading_id}: {len(graded)} of "
+        f"{len(result.key.items)} pairs graded by {result.grades.grader}, {count(ties, 'tie')}"
+    )
+    if missing:
+        typer.echo(f"Not graded yet: {', '.join(missing)}")
+    typer.echo(f"File: {result.path}")
+    typer.echo(f"Next: fe score --run {result.key.run_id}")

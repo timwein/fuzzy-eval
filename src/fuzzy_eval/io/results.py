@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import TypeVar
 
@@ -13,6 +15,9 @@ from fuzzy_eval.config import ConfigError
 from fuzzy_eval.schemas.runs import RunRecord, RunSummary
 
 Model = TypeVar("Model", bound=BaseModel)
+
+#: Run and grading IDs become directory names, so they are restricted to a safe alphabet.
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 class ResultsError(ConfigError):
@@ -66,6 +71,22 @@ def list_runs(results_dir: Path) -> list[RunSummary]:
         return []
     summaries = [read_json(path, RunSummary) for path in sorted(runs_dir.glob("*/run.json"))]
     return sorted(summaries, key=lambda summary: summary.created_at)
+
+
+def find_run(
+    results_dir: Path, run_id: str | None, model_ids: Collection[str] = ()
+) -> tuple[RunSummary, list[RunRecord]]:
+    """The named run, or with no name the latest real run that includes every listed model."""
+    if run_id is not None:
+        if not SAFE_ID.fullmatch(run_id):
+            raise ResultsError(f"{run_id!r} is not a run ID")
+        return read_run(results_dir, run_id)
+    for summary in reversed(list_runs(results_dir)):
+        ran = {model.id for model in summary.config.models}
+        if not summary.config.mock and ran.issuperset(model_ids):
+            return read_run(results_dir, summary.run_id)
+    wanted = f" with {' and '.join(model_ids)}" if model_ids else ""
+    raise ResultsError(f"no real run{wanted} was found under {results_dir / 'runs'}; pass --run")
 
 
 def stored_request(results_dir: Path, run_id: str, sha256: str) -> dict:
