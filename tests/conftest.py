@@ -37,6 +37,9 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, "Test")
     for name in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
         monkeypatch.setenv(name, "test@example.invalid")
+    # Typer forces a colour terminal on GitHub Actions, which puts escape codes inside the
+    # option names that tests look for. A dumb terminal keeps CLI output plain everywhere.
+    monkeypatch.setenv("TERM", "dumb")
 
     def refuse(*args: object, **kwargs: object) -> None:
         raise RuntimeError("tests must not use the network")
