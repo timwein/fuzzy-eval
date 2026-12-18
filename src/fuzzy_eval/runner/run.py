@@ -271,9 +271,15 @@ def execute(
             f"(private tasks in this run: {', '.join(private)})"
         )
 
-    run_id = new_run_id()
-    directory = run_dir(results_dir, run_id)
-    (directory / "requests").mkdir(parents=True)
+    while True:  # two runs started in the same second must not share a directory
+        run_id = new_run_id()
+        directory = run_dir(results_dir, run_id)
+        try:
+            directory.mkdir(parents=True)
+            break
+        except FileExistsError:
+            continue
+    (directory / "requests").mkdir()
     git_sha = harness_git_sha()
     summary = RunSummary(
         run_id=run_id,

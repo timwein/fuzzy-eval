@@ -156,7 +156,7 @@ def test_report_spend_is_the_cost_of_the_months_real_runs(six, tmp_path):
     first, second = run(six), run(six)
     run(six, mock=True)
     report = build_report(six.results_dir, month_of(first))
-    assert [spend.run_id for spend in report.runs] == sorted([first.run_id, second.run_id])
+    assert [spend.run_id for spend in report.runs] == [first.run_id, second.run_id]  # oldest first
     assert report.spend_usd == pytest.approx(first.totals.cost_usd + second.totals.cost_usd)
     assert report.spend_usd > 0 and report.runs[0].calls_made == 12
     text = render_markdown(report)

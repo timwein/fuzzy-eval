@@ -117,9 +117,14 @@ def build_grading(
     if not selection.pairs:
         raise GradingError("there is nothing to grade: no task has an output from both models")
     now = dt.datetime.now(dt.UTC)
-    grading_id = new_grading_id(now)
-    directory = results_dir / "grading" / grading_id
-    directory.mkdir(parents=True)
+    while True:  # an ID that is already taken is drawn again
+        grading_id = new_grading_id(now)
+        directory = results_dir / "grading" / grading_id
+        try:
+            directory.mkdir(parents=True)
+            break
+        except FileExistsError:
+            continue
 
     key = GradingKey(
         grading_id=grading_id,
