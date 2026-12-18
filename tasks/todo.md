@@ -1,7 +1,8 @@
 # Phase 1, steps 1 to 8: plan and verification rubric
 
 The plan is `PHASE1.md`. This file tracks progress and holds the rubric each step is graded against.
-Every rubric line names the test (or manual check) that proves it. Nothing here refers to private data.
+Every rubric line names the test (or manual check) that proves it; each line was graded on its
+own, by running only its tests. Nothing here refers to private data.
 
 ## Progress
 
@@ -13,107 +14,184 @@ Every rubric line names the test (or manual check) that proves it. Nothing here 
 - [x] Step 6: blind grading page
 - [x] Step 7: scoring and report
 - [x] Step 8: forecast record
-- [ ] Stop before step 9 with a cost estimate
+- [x] Stop before step 9 with a cost estimate
 
 ## Rubric
 
 ### Step 1: scaffold
 
-- [ ] 1.1 `uv run fe --help` exits 0 and lists the commands
-- [ ] 1.2 `uv run ruff check .` and `uv run ruff format --check .` are clean
-- [ ] 1.3 `uv run pytest` passes with no network and no `FUZZY_EVAL_DATA`
-- [ ] 1.4 `.gitignore` covers `results/`, `.env` and any path containing `fuzzy-eval-private`
-- [ ] 1.5 CI runs lint, tests and the privacy check with no secrets and no data path
+- [x] 1.1 `uv run fe --help` exits 0 and lists the commands. **Pass.** `test_cli.py`: `test_help_lists_commands`. Manual: the command exits 0 and lists every command, `forecast` included.
+- [x] 1.2 `uv run ruff check .` and `uv run ruff format --check .` are clean. **Pass.** Manual: both commands are clean on all 50 files.
+- [x] 1.3 `uv run pytest` passes with no network and no `FUZZY_EVAL_DATA`. **Pass.** Manual: 227 passed with both variables unset, again with both left set in the shell, and again inside a sandbox that denies all network access.
+- [x] 1.4 `.gitignore` covers `results/`, `.env` and any path containing `fuzzy-eval-private`. **Pass.** Manual: `git check-ignore` matches `results/x.json`, `.env` and two paths that contain `fuzzy-eval-private`, and does not match a source file.
+- [x] 1.5 CI runs lint, tests and the privacy check with no secrets and no data path. **Pass.** Manual: the workflow runs exactly those four commands and names no secret, key or data path; the same four pass locally in a clean environment. The action versions were the latest releases when checked. **The workflow has not run on GitHub, because nothing has been pushed.**
 
 ### Step 2: config, data path, privacy guard
 
-- [ ] 2.1 `config/models.yaml` holds exact IDs for the current Haiku, Sonnet, Opus and Fable models, confirmed against the API model list, with prices from the pricing page
-- [ ] 2.2 `config/defaults.yaml` holds `max_tokens`, default samples and `max_run_usd: 25`
-- [ ] 2.3 Data path: unset means examples only; a missing directory is a clear error; a path inside this repo is a clear error
-- [ ] 2.4 Privacy check fails on a denylisted term (whole word, any case) and ignores the term inside a longer word
-- [ ] 2.5 Privacy check fails on a file that contains a path under the data directory
-- [ ] 2.6 Privacy check fails on a private task ID or input ID
-- [ ] 2.7 Privacy check passes on a clean repo, and with no data path at all (the CI case)
-- [ ] 2.8 `--staged` reads the index, so a staged term fails even when the working copy is clean
-- [ ] 2.9 A tracked file under `results/` or named `.env` fails with no private data needed
-- [ ] 2.10 The pre-commit hook installs, blocks a bad commit, and does nothing in a checkout without the harness
-- [ ] 2.11 The API key comes only from `FUZZY_EVAL_API_KEY`; a missing key is a clear error; no `.env` is read or written
+- [x] 2.1 `config/models.yaml` holds exact IDs for the current Haiku, Sonnet, Opus and Fable models, confirmed against the API model list, with prices from the pricing page. **Pass.** `test_config.py`: `test_registry_lists_exact_ids_for_the_four_models`. The IDs matched the API's model list and the prices matched the pricing page, both on 2026-12-18. Live token counting later accepted both step 9 models.
+- [x] 2.2 `config/defaults.yaml` holds `max_tokens`, default samples and `max_run_usd: 25`. **Pass.** `test_config.py`: `test_defaults_carry_the_phase_1_values`.
+- [x] 2.3 Data path: unset means examples only; a missing directory is a clear error; a path inside this repo is a clear error. **Pass.** `test_config.py`: `test_data_path_unset_means_examples_only`, `test_data_path_outside_the_repo_is_used`, `test_data_path_that_does_not_exist_is_a_clear_error`, `test_data_path_inside_this_repo_is_a_clear_error`, `test_data_path_reached_through_a_symlink_is_still_caught`.
+- [x] 2.4 Privacy check fails on a denylisted term (whole word, any case) and ignores the term inside a longer word. **Pass.** `test_privacy.py`: `test_denylisted_term_fails`, `test_denylist_ignores_case_and_spacing`, `test_denylist_matches_whole_words_only`.
+- [x] 2.5 Privacy check fails on a file that contains a path under the data directory. **Pass.** `test_privacy.py`: `test_path_under_the_data_directory_fails`, `test_sibling_directory_with_a_longer_name_passes`, `test_home_relative_spelling_of_the_data_path_fails`.
+- [x] 2.6 Privacy check fails on a private task ID or input ID. **Pass.** `test_privacy.py`: `test_private_task_and_input_ids_fail`, `test_private_ids_match_exact_tokens_only`.
+- [x] 2.7 Privacy check passes on a clean repo, and with no data path at all (the CI case). **Pass.** `test_privacy.py`: `test_clean_repo_passes`, `test_no_data_directory_checks_structure_only`, `test_cli_passes_on_this_repo_without_a_data_directory`.
+- [x] 2.8 `--staged` reads the index, so a staged term fails even when the working copy is clean. **Pass.** `test_privacy.py`: `test_staged_mode_reads_the_index_not_the_working_copy`, `test_staged_mode_checks_only_what_is_about_to_be_committed`.
+- [x] 2.9 A tracked file under `results/` or named `.env` fails with no private data needed. **Pass.** `test_privacy.py`: `test_tracked_results_and_env_files_fail_without_any_private_data`.
+- [x] 2.10 The pre-commit hook installs, blocks a bad commit, and does nothing in a checkout without the harness. **Pass.** `test_privacy.py`: `test_hook_installs_and_is_left_alone_when_foreign`, `test_hook_blocks_the_commit_when_the_check_fails`, `test_hook_does_nothing_in_a_checkout_without_the_harness`.
+- [x] 2.11 The API key comes only from `FUZZY_EVAL_API_KEY`; a missing key is a clear error; no `.env` is read or written. **Pass.** `test_config.py`: `test_api_key_comes_from_the_environment_only`; `test_runner.py`: `test_cli_real_run_needs_the_api_key_from_the_environment`, `test_real_client_uses_only_the_harness_key_and_the_api_address`. Manual: nothing in `src/` or `pyproject.toml` loads a `.env` file, none exists, and none is tracked.
 
 ### Step 3: schemas and validation
 
-- [ ] 3.1 A duplicate ID and version is caught; the same ID with a new version is allowed
-- [ ] 3.2 An input missing from the manifest is caught
-- [ ] 3.3 A hash mismatch is caught
-- [ ] 3.4 A missing answer key is caught
-- [ ] 3.5 A `ready` task whose input has no snapshot is caught
-- [ ] 3.6 An unknown field or a bad enum value is caught, and the message names the file and task
-- [ ] 3.7 Draft-shaped files are listed as "not validated: module not built yet" and do not fail
-- [ ] 3.8 `fe validate` prints tasks by status, exits 1 on any issue and 0 otherwise
-- [ ] 3.9 The three example tasks (side-by-side, answer-key, forecast) validate, and their input hashes match
+- [x] 3.1 A duplicate ID and version is caught; the same ID with a new version is allowed. **Pass.** `test_validation.py`: `test_duplicate_id_and_version_is_caught`, `test_same_id_with_a_new_version_is_allowed`.
+- [x] 3.2 An input missing from the manifest is caught. **Pass.** `test_validation.py`: `test_input_missing_from_the_manifest_is_caught`.
+- [x] 3.3 A hash mismatch is caught. **Pass.** `test_validation.py`: `test_hash_mismatch_is_caught`.
+- [x] 3.4 A missing answer key is caught. **Pass.** `test_validation.py`: `test_missing_answer_key_is_caught`.
+- [x] 3.5 A `ready` task whose input has no snapshot is caught. **Pass.** `test_validation.py`: `test_ready_task_with_an_input_that_is_not_snapshotted_is_caught`.
+- [x] 3.6 An unknown field or a bad enum value is caught, and the message names the file and task. **Pass.** `test_validation.py`: `test_bad_field_is_caught_and_names_the_file_and_task`.
+- [x] 3.7 Draft-shaped files are listed as "not validated: module not built yet" and do not fail. **Pass.** `test_validation.py`: `test_draft_files_for_later_phases_are_listed_and_never_fail`.
+- [x] 3.8 `fe validate` prints tasks by status, exits 1 on any issue and 0 otherwise. **Pass.** `test_validation.py`: `test_cli_prints_tasks_by_status_and_exits_zero_on_the_examples`, `test_cli_exits_one_and_lists_issues_and_draft_files`.
+- [x] 3.9 The three example tasks (side-by-side, answer-key, forecast) validate, and their input hashes match. **Pass.** `test_validation.py`: `test_examples_validate_cleanly_and_can_all_run`. Manual: `uv run fe validate` exits 0 on the examples.
 
 ### Step 4: snapshots
 
-- [ ] 4.1 `fe snapshot add` copies the file, records the SHA-256, sets `status: ready` and `snapshot_date`
-- [ ] 4.2 Comments and layout in the manifest survive the rewrite
-- [ ] 4.3 After one byte changes, the runner refuses the dependent task and validation reports the mismatch
-- [ ] 4.4 Adding the same content again changes nothing; different content for a ready input is refused
-- [ ] 4.5 An unknown input ID is a clear error
-- [ ] 4.6 Tasks whose inputs are not all ready are skipped with a list that names the missing inputs
+- [x] 4.1 `fe snapshot add` copies the file, records the SHA-256, sets `status: ready` and `snapshot_date`. **Pass.** `test_snapshots.py`: `test_add_copies_the_file_and_fills_in_the_manifest_entry`, `test_cli_adds_a_snapshot_and_says_what_it_unblocked`.
+- [x] 4.2 Comments and layout in the manifest survive the rewrite. **Pass.** `test_snapshots.py`: `test_add_leaves_the_rest_of_the_manifest_exactly_as_it_was`.
+- [x] 4.3 After one byte changes, the runner refuses the dependent task and validation reports the mismatch. **Pass.** `test_snapshots.py`: `test_add_then_change_one_byte_and_the_runner_refuses_the_task`; `test_runner.py`: `test_a_task_whose_input_changed_is_left_out_of_the_plan`.
+- [x] 4.4 Adding the same content again changes nothing; different content for a ready input is refused. **Pass.** `test_snapshots.py`: `test_adding_the_same_content_again_changes_nothing`, `test_a_ready_input_cannot_be_given_different_content`, `test_an_existing_different_file_is_never_overwritten`.
+- [x] 4.5 An unknown input ID is a clear error. **Pass.** `test_snapshots.py`: `test_unknown_input_and_missing_file_are_clear_errors`.
+- [x] 4.6 Tasks whose inputs are not all ready are skipped with a list that names the missing inputs. **Pass.** `test_snapshots.py`: `test_skip_list_names_every_reason`; `test_runner.py`: `test_cli_run_with_nothing_ready_lists_why_and_exits_one`.
 
 ### Step 5: runner
 
-- [ ] 5.1 The request holds the system prompt (with `as_of`), the documents in manifest order, and the task prompt, and nothing else
-- [ ] 5.2 `--dry-run` prints the exact request, sends nothing and writes nothing
-- [ ] 5.3 Each record has every field in SPEC 4.3; `run.json` has the config and totals
-- [ ] 5.4 The example suite runs offline on two mock models
-- [ ] 5.5 A failed call writes a record with `error` set and the run continues
-- [ ] 5.6 The run stops at the cost cap and `run.json` lists the calls that did not run
-- [ ] 5.7 Cost: per-model prices, cache reads and writes, and the long-prompt price tier
-- [ ] 5.8 Samples default by grading method; `--n` overrides
-- [ ] 5.9 The tool setting comes from the run when given, otherwise from the task
-- [ ] 5.10 The cache marker is added only when a prefix repeats in the plan
-- [ ] 5.11 Outputs of a private task are refused anywhere but the data repo's `results/`
-- [ ] 5.12 The stored request hashes to `messages_sent_sha256`
-- [ ] 5.13 Models resolve to exact IDs from the registry; an unknown name is an error; the returned ID is recorded
-- [ ] 5.14 `fe cost estimate` prices a planned run; a real run whose estimate exceeds the cap is refused
-- [ ] 5.15 The mock client is deterministic and keyed on the request hash
+- [x] 5.1 The request holds the system prompt (with `as_of`), the documents in manifest order, and the task prompt, and nothing else. **Pass.** `test_runner.py`: `test_request_is_the_system_prompt_the_documents_and_the_task_prompt`, `test_documents_are_sent_in_manifest_order_and_hashed_in_that_order`, `test_no_sampling_parameters_and_no_tools_unless_the_run_asks`.
+- [x] 5.2 `--dry-run` prints the exact request, sends nothing and writes nothing. **Pass.** `test_runner.py`: `test_dry_run_prints_the_exact_requests_and_sends_and_writes_nothing`, `test_dry_run_works_on_the_examples_without_a_data_directory`.
+- [x] 5.3 Each record has every field in SPEC 4.3; `run.json` has the config and totals. **Pass.** `test_runner.py`: `test_example_suite_runs_on_two_mock_models_with_every_spec_field`.
+- [x] 5.4 The example suite runs offline on two mock models. **Pass.** `test_runner.py`: `test_example_suite_runs_on_two_mock_models_with_every_spec_field`, `test_cli_mock_run_writes_records_under_the_data_repo`.
+- [x] 5.5 A failed call writes a record with `error` set and the run continues. **Pass.** `test_runner.py`: `test_a_failed_call_writes_a_record_with_the_error_and_the_run_goes_on`, `test_real_client_turns_every_failure_into_a_recorded_error`.
+- [x] 5.6 The run stops at the cost cap and `run.json` lists the calls that did not run. **Pass.** `test_runner.py`: `test_run_stops_at_the_cost_cap_and_lists_what_was_not_sent`.
+- [x] 5.7 Cost: per-model prices, cache reads and writes, and the long-prompt price tier. **Pass.** `test_runner.py`: `test_call_cost_uses_each_models_prices_and_cache_rates`, `test_haiku_long_prompts_are_priced_at_the_higher_tier`; `test_config.py`: `test_long_prompt_tier_applies_above_the_threshold_only`.
+- [x] 5.8 Samples default by grading method; `--n` overrides. **Pass.** `test_runner.py`: `test_samples_default_by_grading_method_and_n_overrides`.
+- [x] 5.9 The tool setting comes from the run when given, otherwise from the task. **Pass.** `test_runner.py`: `test_tool_setting_comes_from_the_run_and_the_arm`.
+- [x] 5.10 The cache marker is added only when a prefix repeats in the plan. **Pass.** `test_runner.py`: `test_documents_are_marked_for_caching_only_when_a_later_call_reuses_them`.
+- [x] 5.11 Outputs of a private task are refused anywhere but the data repo's `results/`. **Pass.** `test_runner.py`: `test_private_task_outputs_are_refused_anywhere_but_the_data_repo_results`, `test_results_are_never_written_inside_this_repository`.
+- [x] 5.12 The stored request hashes to `messages_sent_sha256`. **Pass.** `test_runner.py`: `test_example_suite_runs_on_two_mock_models_with_every_spec_field`, `test_dry_run_prints_the_exact_requests_and_sends_and_writes_nothing`.
+- [x] 5.13 Models resolve to exact IDs from the registry; an unknown name is an error; the returned ID is recorded. **Pass.** `test_config.py`: `test_resolve_accepts_a_registry_name_or_an_exact_id_only`; `test_runner.py`: `test_cli_rejects_models_and_arms_it_does_not_know`, `test_returned_model_id_is_recorded_and_a_mismatch_is_counted`.
+- [x] 5.14 `fe cost estimate` prices a planned run; a real run whose estimate exceeds the cap is refused. **Pass.** `test_runner.py`: `test_cli_cost_estimate_offline_prices_the_examples`, `test_estimate_prices_a_cache_write_then_reads_plus_expected_output`, `test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap`, `test_cli_real_run_under_the_cap_goes_ahead`.
+- [x] 5.15 The mock client is deterministic and keyed on the request hash. **Pass.** `test_runner.py`: `test_mock_client_is_deterministic_and_names_no_model`.
 
 ### Step 6: blind grading page
 
-- [ ] 6.1 The page is one file with no external URLs, and its content policy blocks network requests
-- [ ] 6.2 The page contains no model IDs; `key.json` is a separate file and is never embedded
-- [ ] 6.3 A/B order is random per item and reproducible from the seed in the key
-- [ ] 6.4 Grading notes stay hidden until a choice is made
-- [ ] 6.5 Progress survives a reload; "Download grades" produces a file that `fe grade ingest` accepts
-- [ ] 6.6 Ingest stores the grades and maps choices back to models through the key
-- [ ] 6.7 Ingest rejects an unknown grading ID, an unknown pair, a bad choice and a repeated pair
-- [ ] 6.8 HTML in a model output is escaped
-- [ ] 6.9 Tasks without an output from both models are left out and listed
+- [x] 6.1 The page is one file with no external URLs, and its content policy blocks network requests. **Pass.** `test_grading.py`: `test_page_is_one_file_that_loads_nothing_and_blocks_the_network`. Also checked in a real browser during step 6: the page ran under its content policy with no console errors.
+- [x] 6.2 The page contains no model IDs; `key.json` is a separate file and is never embedded. **Pass.** `test_grading.py`: `test_page_says_nothing_about_which_model_wrote_what`.
+- [x] 6.3 A/B order is random per item and reproducible from the seed in the key. **Pass.** `test_grading.py`: `test_ab_order_is_random_per_item_and_reproducible_from_the_seed`.
+- [x] 6.4 Grading notes stay hidden until a choice is made. **Pass.** `test_grading.py`: `test_notes_are_held_back_until_the_page_script_reveals_them`. Also checked in a real browser: the notes are not in the page until Confirm is pressed, and the choice is locked from then on.
+- [x] 6.5 Progress survives a reload; "Download grades" produces a file that `fe grade ingest` accepts. **Pass.** `test_grading.py`: `test_cli_builds_from_the_latest_real_run_and_ingests_the_download`. Also checked in a real browser: a reload restored the progress, and the JSON the Download button builds was accepted by `fe grade ingest`. **The browser's own file save was not triggered, and the page was not opened from `file://` or in Safari.**
+- [x] 6.6 Ingest stores the grades and maps choices back to models through the key. **Pass.** `test_grading.py`: `test_ingest_stores_grades_and_maps_choices_back_through_the_key`, `test_ingest_accepts_a_partly_graded_page`.
+- [x] 6.7 Ingest rejects an unknown grading ID, an unknown pair, a bad choice and a repeated pair. **Pass.** `test_grading.py`: `test_ingest_rejects_a_grades_file_that_does_not_match_its_key`, `test_ingest_rejects_files_it_cannot_read`, `test_ingest_does_not_overwrite_different_grades_unless_asked`.
+- [x] 6.8 HTML in a model output is escaped. **Pass.** `test_grading.py`: `test_html_in_a_model_output_is_escaped`.
+- [x] 6.9 Tasks without an output from both models are left out and listed. **Pass.** `test_grading.py`: `test_tasks_without_an_output_from_both_models_are_left_out_and_listed`.
 
 ### Step 7: scoring and report
 
-- [ ] 7.1 17 wins of 24 gives p < 0.05; 16 of 24 does not
-- [ ] 7.2 The Wilson interval matches a hand-computed value
-- [ ] 7.3 Ties are excluded; zero decided pairs gives an undefined score, not a crash
-- [ ] 7.4 Brier score and skill over consensus match hand-computed values
-- [ ] 7.5 Bootstrap intervals are reproducible
-- [ ] 7.6 `fe report` writes Markdown and JSON with one row per capability (score, interval, n, models, change) and the spend
-- [ ] 7.7 A Brier score with fewer than 50 forecasts is marked as not yet reportable
+- [x] 7.1 17 wins of 24 gives p < 0.05; 16 of 24 does not. **Pass.** `test_scoring.py`: `test_17_wins_of_24_is_significant_and_16_of_24_is_not`, `test_binomial_test_is_one_sided_and_exact`; `test_report.py`: `test_cli_score_says_when_the_candidate_beats_the_baseline`.
+- [x] 7.2 The Wilson interval matches a hand-computed value. **Pass.** `test_scoring.py`: `test_wilson_interval_matches_hand_computed_values`.
+- [x] 7.3 Ties are excluded; zero decided pairs gives an undefined score, not a crash. **Pass.** `test_scoring.py`: `test_ties_are_left_out_of_the_win_rate`, `test_no_decided_pair_gives_an_undefined_score_not_a_crash`.
+- [x] 7.4 Brier score and skill over consensus match hand-computed values. **Pass.** `test_scoring.py`: `test_brier_score_and_skill_match_the_hand_computed_example`, `test_skill_is_negative_when_worse_than_consensus_and_undefined_when_consensus_is_perfect`.
+- [x] 7.5 Bootstrap intervals are reproducible. **Pass.** `test_scoring.py`: `test_bootstrap_intervals_are_reproducible_and_bracket_the_estimate`.
+- [x] 7.6 `fe report` writes Markdown and JSON with one row per capability (score, interval, n, models, change) and the spend. **Pass.** `test_report.py`: `test_report_has_a_row_per_capability_with_score_interval_n_models_and_change`, `test_report_spend_is_the_cost_of_the_months_real_runs`, `test_cli_score_and_report_follow_a_graded_run`, `test_report_leaves_out_mock_runs_and_other_months`.
+- [x] 7.7 A Brier score with fewer than 50 forecasts is marked as not yet reportable. **Pass.** `test_report.py`: `test_report_holds_back_the_brier_score_until_fifty_forecasts_have_resolved`; `test_scoring.py`: `test_brier_score_is_reportable_only_from_fifty_resolved_forecasts`.
 
 ### Step 8: forecast record
 
-- [ ] 8.1 `fe forecast add` works from manual entry and from a task output
-- [ ] 8.2 `fe forecast resolve` records the outcome; `fe forecast list --due` shows what is due
-- [ ] 8.3 Three synthetic forecasts are added, resolved and scored
-- [ ] 8.4 A probability outside 0 to 1 is rejected; resolving twice is refused; an unknown ID is an error
-- [ ] 8.5 Other records are unchanged when one is resolved
+- [x] 8.1 `fe forecast add` works from manual entry and from a task output. **Pass.** `test_forecasts.py`: `test_cli_add_by_hand_records_a_chat_forecast`, `test_a_forecast_from_a_task_output_takes_its_question_from_the_task`, `test_cli_add_from_a_task_needs_a_real_run_and_the_tasks_own_question`.
+- [x] 8.2 `fe forecast resolve` records the outcome; `fe forecast list --due` shows what is due. **Pass.** `test_forecasts.py`: `test_three_forecasts_are_added_resolved_and_scored`, `test_list_due_shows_unresolved_forecasts_whose_date_has_arrived`, `test_list_with_nothing_recorded_or_nothing_due`.
+- [x] 8.3 Three synthetic forecasts are added, resolved and scored. **Pass.** `test_forecasts.py`: `test_three_forecasts_are_added_resolved_and_scored`.
+- [x] 8.4 A probability outside 0 to 1 is rejected; resolving twice is refused; an unknown ID is an error. **Pass.** `test_forecasts.py`: `test_cli_rejects_a_probability_outside_0_to_1`, `test_a_forecast_the_record_cannot_hold_is_rejected`, `test_a_stated_probability_outside_0_to_1_is_rejected`, `test_resolving_twice_is_refused_and_an_unknown_id_is_an_error`.
+- [x] 8.5 Other records are unchanged when one is resolved. **Pass.** `test_forecasts.py`: `test_resolving_one_forecast_leaves_every_other_line_as_it_was`.
 
 ### Across all steps
 
-- [ ] X.1 `fe privacy-check` passes against the real denylist and IDs
-- [ ] X.2 No test touches the network or reads the real data path
-- [ ] X.3 Nothing in the data repo was written or changed during this build
+- [x] X.1 `fe privacy-check` passes against the real denylist and IDs. **Pass.** Manual: `uv run fe privacy-check` with the real data path set reports no findings on all 63 files, and the pre-commit hook passed on every commit.
+- [x] X.2 No test touches the network or reads the real data path. **Pass.** `conftest.py` unsets both variables and blocks `socket.connect` for every test; the suite also passes inside a no-network sandbox; no test reads either variable except to set or clear it.
+- [x] X.3 Nothing in the data repo was written or changed during this build. **Pass.** Manual: in the data repo, `git status --ignored` is empty, there is no commit and no modified file or directory since this build began, and there is no `results/` directory. The status checks themselves made git create and remove its own lock file, which updated the timestamp of the `.git` directory and nothing else.
 
 ## Review
 
-(Filled in at the end.)
+Graded on 2026-12-18 at the end of step 8. All 70 rubric lines pass: 67 step lines, each run on
+its own, and the 3 lines that cut across steps. The suite has 227 tests.
+
+### Not verified
+
+- **CI on GitHub.** Nothing is pushed, so the workflow has never run there.
+- **A real model call.** No generation request has been sent; that is step 9. The API has
+  accepted the harness's requests for token counting only (both step 9 models, with and without
+  the tool definitions), which checks the key, the model IDs and the request fields, but not
+  streaming or the response handling against a live response.
+- **The grading page's file save.** The Download button's output was checked, the browser's own
+  save was not, and the page was not opened from `file://` or in Safari. "Show as text" is the
+  fallback if a download does not appear.
+
+### Decisions made where the spec was silent (to confirm)
+
+1. A task runs only when its `status` is `ready` and every input is snapshotted with a matching
+   hash. After `fe snapshot add`, the owner sets `status: ready`; `fe validate` and
+   `fe snapshot add` say which tasks are waiting only on that.
+2. Privacy check: IDs match as whole tokens, case-sensitive; denylist terms as whole words, any
+   case. It also covers untracked files that are not ignored, and fails on a tracked `results/`
+   path or `.env` with no private data needed.
+3. Capability names in task files: the spec lists eight capabilities but not their spellings;
+   `multi_order_reasoning` and `market_macro_judgment` are this build's choice.
+4. One task file per module, and the suite name is the module name.
+5. `fe snapshot add` keeps an existing `snapshot_date`, never overwrites a different file, and
+   refuses new content for an input that is already ready.
+6. Run defaults: `effort: high` for every model, `max_tokens: 32000`, an expected 10,000 output
+   tokens per call for estimates, `max_run_usd: 25`. No sampling parameters. No server-side model
+   fallback, so a refusal is recorded as a refusal rather than answered by another model.
+7. A document's title is its snapshot file name. A document that does not end in a line break is
+   given one.
+8. The system prompt `neutral-v1` is one line: today's date. Review it before the first real run.
+9. The API client pins the API address, passes only the harness's key, and turns tracing off.
+10. The cache marker is added only when the same documents are sent again for the same model.
+    Caches are per model, so the saving is across samples, not across models.
+11. Calls are sent one at a time. A run stops after 3 failed calls in a row, and at the cost cap.
+    The cap check before a run uses the expected estimate, not the worst case.
+12. `--mock` runs are flagged and are left out of reports, default run selection and forecasts.
+13. Grading: `--compare` takes the baseline first and the candidate second; only side-by-side
+    tasks, the default arm and the first sample are paired; partial grades are accepted;
+    replacing stored grades needs `--replace`; an output that names a compared model is flagged,
+    not dropped.
+14. `fe score` scores side-by-side grades and lists the grading methods it did not score.
+15. Report: one row per capability and model pair, plus a row for all capabilities. "Change" is
+    measured against the most recent earlier report. A month is the UTC month a run was made in.
+    A pair graded on two pages counts once, and the later page wins.
+16. Verdicts are the owner's, read from `results/reports/<month>.verdicts.yaml`. Drafting them
+    with a model is not built.
+17. A Brier score is held back, in the Markdown and the JSON, until 50 forecasts have resolved.
+    **Skill over consensus is shown at any n, with its n and interval, because the spec sets no
+    threshold for it.** Say if it should wait for 50 as well.
+18. Bootstrap intervals are percentile intervals from 2,000 resamples with a fixed seed.
+19. Forecasts are scored per model and per tools on or off. The record is cumulative, and a
+    month's report scores it as it stood at the end of that month.
+20. A forecast from a task output is read from the default arm and the first sample unless
+    `--sample` says otherwise. The probability is read only from the output's last
+    "Probability: 0.NN" line (or "NN%"); anything looser needs `--probability`.
+21. A forecast entered by hand needs `--tools on|off` and a model from `config/models.yaml`. A
+    consensus needs its probability, source and date together.
+22. A forecast is resolved once. A wrong resolution is corrected by editing its line.
+23. "Due" in `fe forecast list --due` is measured against the local date.
+
+### Not built in steps 1 to 8
+
+The answer-key judge, rank-correlation scoring, batch mode, model-drafted verdicts, and a check
+across runs that a task's prompt has not changed in place (it is checked when a grading page is
+built and when a forecast is read from an output).
+
+### Files changed that this build did not create
+
+- `SPEC.md`: the example task and input identifiers are synthetic ones.
+- `README.md`: the key variable is `FUZZY_EVAL_API_KEY`; the hook install line and a note that no
+  `.env` file is read were added.
+- `.gitignore`: rewritten to cover `results/`, `.env`, any path containing `fuzzy-eval-private`,
+  and build and cache directories.
+- The shared git hooks directory has a `pre-commit` hook that runs the privacy check. It does
+  nothing in a checkout that lacks the harness.
