@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
 from typing import Annotated
@@ -12,17 +13,51 @@ from rich.console import Console
 from rich.table import Table
 
 from fuzzy_eval import __version__, privacy
-from fuzzy_eval.config import DATA_ENV, EXAMPLES_DIR, REPO_ROOT, ConfigError
+from fuzzy_eval.config import (
+    API_KEY_ENV,
+    DATA_ENV,
+    EXAMPLES_DIR,
+    REPO_ROOT,
+    ConfigError,
+    Defaults,
+    ModelRegistry,
+    load_defaults,
+    load_models,
+)
 from fuzzy_eval.io.data_repo import DataPathError, DataRepo, data_dir_from_env, open_data_repo
+from fuzzy_eval.io.results import run_dir
 from fuzzy_eval.io.snapshots import add_snapshot
-from fuzzy_eval.schemas.tasks import TaskStatus
+from fuzzy_eval.runner.client import AnthropicClient, Client, ClientError
+from fuzzy_eval.runner.cost import Estimate, approximate_tokens, estimate
+from fuzzy_eval.runner.mock import MockClient
+from fuzzy_eval.runner.run import Plan, execute, plan_run
+from fuzzy_eval.schemas.runs import Arm, RunRecord
+from fuzzy_eval.schemas.tasks import TaskStatus, ToolSetting
 from fuzzy_eval.validation import NOT_BUILT, Loaded, load_data
 
 app = typer.Typer(name="fe", no_args_is_help=True, add_completion=False)
 MARK_READY = "Inputs complete; set `status: ready` to include in runs"
 
 snapshot_app = typer.Typer(no_args_is_help=True, help="Manage frozen input snapshots.")
+cost_app = typer.Typer(no_args_is_help=True, help="Price a run before making it.")
 app.add_typer(snapshot_app, name="snapshot")
+app.add_typer(cost_app, name="cost")
+
+SuiteOption = Annotated[str, typer.Option("--suite", help="The module whose tasks to run.")]
+ModelsOption = Annotated[
+    str, typer.Option("--models", help="Comma-separated names from config/models.yaml.")
+]
+ToolsOption = Annotated[
+    ToolSetting | None,
+    typer.Option("--tools", help="Tool setting for every call. Default: each task's own."),
+]
+ArmsOption = Annotated[
+    str, typer.Option("--arms", help="Comma-separated arms: default, tools_on, tools_off.")
+]
+SamplesOption = Annotated[
+    int | None,
+    typer.Option("--n", min=1, help="Samples per task per model. Default: by grading method."),
+]
 
 
 def fail(message: str, code: int = 1) -> typer.Exit:
@@ -58,9 +93,9 @@ def writable_repo() -> DataRepo:
     return repo
 
 
-def print_issues(loaded: Loaded) -> None:
+def print_issues(loaded: Loaded, err: bool = False) -> None:
     for issue in loaded.issues:
-        typer.secho(f"issue: {issue}", fg=typer.colors.RED)
+        typer.secho(f"issue: {issue}", fg=typer.colors.RED, err=err)
 
 
 @app.callback()
@@ -189,3 +224,201 @@ def snapshot_add(
         typer.echo(f"{MARK_READY}: " + ", ".join(markable))
     if waiting:
         typer.echo(f"{waiting} other tasks that use this input are still waiting on something")
+
+
+def make_plan(
+    repo: DataRepo, suite: str, models: str, tools: ToolSetting | None, arms: str, n: int | None
+) -> tuple[Plan, Defaults, ModelRegistry]:
+    """Load the data repo and plan a run, reporting anything that is wrong on the way."""
+    try:
+        registry = load_models()
+        defaults = load_defaults()
+        specs = [registry.resolve(name.strip()) for name in models.split(",") if name.strip()]
+        try:
+            arm_list = [Arm(name.strip()) for name in arms.split(",") if name.strip()]
+        except ValueError as exc:
+            raise ConfigError(f"unknown arm: {exc}") from exc
+        loaded = load_data(repo)
+        print_issues(loaded, err=True)
+        plan = plan_run(
+            loaded, suite=suite, models=specs, defaults=defaults, arms=arm_list, tools=tools, n=n
+        )
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    if plan.skipped:
+        typer.echo(f"Skipped {len(plan.skipped)} tasks that cannot run yet:", err=True)
+        for item in plan.skipped:
+            reasons = "; ".join(item.reasons)
+            typer.echo(f"  {item.task_id} v{item.task_version}: {reasons}", err=True)
+    return plan, defaults, registry
+
+
+def price(
+    plan: Plan, defaults: Defaults, registry: ModelRegistry, client: Client | None
+) -> Estimate:
+    """Estimate the plan's cost: exact input counts from the API if a client is given."""
+    try:
+        if client is None:
+            return estimate(plan.calls, approximate_tokens, defaults, registry, exact=False)
+        return estimate(plan.calls, client.count_tokens, defaults, registry, exact=True)
+    except (ConfigError, ClientError) as exc:
+        raise fail(f"could not count tokens: {exc}") from exc
+
+
+def print_estimate(plan: Plan, result: Estimate, defaults: Defaults) -> None:
+    out = console()
+    table = Table(box=box.SIMPLE_HEAD)
+    table.add_column("Model")
+    for column in ("Calls", "Input", "Cache write", "Cache read", "Output", "Expected", "Worst"):
+        table.add_column(column, justify="right")
+    for row in result.rows:
+        table.add_row(
+            row.model.name,
+            str(row.calls),
+            f"{row.usage.input:,}",
+            f"{row.usage.cache_write:,}",
+            f"{row.usage.cache_read:,}",
+            f"{row.usage.output:,}",
+            f"${row.cost_usd:,.2f}",
+            f"${row.worst_case_usd:,.2f}",
+        )
+    out.print(table)
+    out.print("Models: " + ", ".join(f"{row.model.name} = {row.model.id}" for row in result.rows))
+    out.print(
+        f"{len(plan.tasks)} tasks, {result.calls} calls. Expected ${result.cost_usd:,.2f}; "
+        f"worst case ${result.worst_case_usd:,.2f}; cap ${defaults.max_run_usd:,.2f} "
+        "(max_run_usd)."
+    )
+    counting = (
+        "counted by the API" if result.exact else "approximated at three characters per token"
+    )
+    out.print(
+        f"Token columns are totals. Input tokens are {counting}. Expected assumes "
+        f"{result.expected_output_tokens:,} output tokens per call, thinking included; worst "
+        f"case assumes every call uses all {result.max_tokens:,}. Effort: {defaults.effort}."
+    )
+    if any("tools" in call.request.payload for call in plan.calls):
+        out.print(
+            "Tool calls are priced at their search limit; the tokens of search results are "
+            "not known in advance and are not included."
+        )
+
+
+@cost_app.command("estimate")
+def cost_estimate(
+    models: ModelsOption,
+    suite: SuiteOption = "battery",
+    tools: ToolsOption = None,
+    arms: ArmsOption = "default",
+    n: SamplesOption = None,
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Approximate token counts; send nothing.")
+    ] = False,
+) -> None:
+    """Price a planned run from token counts of the inputs plus the expected output."""
+    repo = open_repo()
+    plan, defaults, registry = make_plan(repo, suite, models, tools, arms, n)
+    typer.echo(f"Data: {describe(repo)}")
+    client: Client | None = None
+    if plan.calls and not offline:
+        try:
+            client = AnthropicClient(defaults.max_retries, defaults.max_pause_resumes)
+        except ConfigError:
+            typer.echo(f"note: {API_KEY_ENV} is not set, so token counts are approximate")
+    print_estimate(plan, price(plan, defaults, registry, client), defaults)
+
+
+@app.command()
+def run(
+    models: ModelsOption,
+    suite: SuiteOption = "battery",
+    tools: ToolsOption = None,
+    arms: ArmsOption = "default",
+    n: SamplesOption = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the exact requests; send and write nothing.")
+    ] = False,
+    mock: Annotated[
+        bool, typer.Option("--mock", help="Use the offline mock client instead of the API.")
+    ] = False,
+) -> None:
+    """Run a suite on the listed models and write the records under the data repo's results/."""
+    repo = open_repo()
+    plan, defaults, registry = make_plan(repo, suite, models, tools, arms, n)
+    if not plan.calls:
+        raise fail("nothing to run: no task in this suite is ready")
+
+    if dry_run:
+        requests: dict[str, dict] = {}
+        for call in plan.calls:
+            entry = requests.setdefault(
+                f"{call.request.sha256}:{call.arm.value}",
+                {
+                    "task": call.task.label,
+                    "model": call.model.id,
+                    "arm": call.arm.value,
+                    "tools": call.tools.value,
+                    "samples": 0,
+                    "messages_sent_sha256": call.request.sha256,
+                    "request": call.request.payload,
+                },
+            )
+            entry["samples"] += 1
+        typer.echo(json.dumps(list(requests.values()), indent=2, ensure_ascii=False))
+        return
+
+    try:
+        results_dir = repo.results_dir
+        client: Client = (
+            MockClient()
+            if mock
+            else AnthropicClient(defaults.max_retries, defaults.max_pause_resumes)
+        )
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    result = price(plan, defaults, registry, None if mock else client)
+    print_estimate(plan, result, defaults)
+    if not mock and result.cost_usd > defaults.max_run_usd:
+        raise fail(
+            f"the estimate of ${result.cost_usd:,.2f} is over max_run_usd "
+            f"(${defaults.max_run_usd:,.2f}). Nothing was sent. Run fewer tasks, models or "
+            "samples, or raise the cap in config/defaults.yaml."
+        )
+
+    def progress(done: int, total: int, record: RunRecord) -> None:
+        outcome = f"error: {record.error}" if record.error else (record.stop_reason or "ok")
+        typer.echo(
+            f"[{done}/{total}] {record.task_id} v{record.task_version} "
+            f"{record.model_id_requested} sample {record.sample_index}: {outcome}, "
+            f"{record.latency_s:.1f}s, ${record.cost_usd:.4f}"
+        )
+
+    try:
+        summary = execute(
+            plan,
+            client,
+            repo,
+            defaults,
+            registry,
+            mock=mock,
+            estimated_usd=result.cost_usd,
+            progress=progress,
+        )
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    totals = summary.totals
+    typer.echo(
+        f"Run {summary.run_id}: {summary.status}. {totals.calls_made} of "
+        f"{totals.calls_planned} calls made, {totals.errors} failed, ${totals.cost_usd:,.2f}"
+        f"{' (mock client: no real spend)' if mock else ''}."
+    )
+    if summary.note:
+        typer.echo(f"Note: {summary.note}. {len(summary.not_run)} calls were not sent.")
+    if totals.model_id_mismatches:
+        typer.echo(
+            f"Warning: {totals.model_id_mismatches} calls were answered by a model ID other "
+            "than the one requested; see model_id_returned in the records."
+        )
+    typer.echo(f"Records: {run_dir(results_dir, summary.run_id)}")
+    if summary.status != "completed" or totals.errors:
+        raise typer.Exit(1)
