@@ -96,12 +96,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=1.0" },
+    { name = "anthropic", specifier = ">=2.23" },
     { name = "markdown-it-py", specifier = ">=3.0" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "rich", specifier = ">=13.0" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.29" },
 ]
 
 [package.metadata.requires-dev]

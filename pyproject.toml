@@ -5,12 +5,12 @@ description = "Harness for measuring language-model progress on hard-to-grade ca
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "anthropic>=1.0",
+    "anthropic>=2.23",
     "markdown-it-py>=3.0",
     "pydantic>=2.7",
     "rich>=13.0",
     "ruamel.yaml>=0.18",
-    "typer>=0.12",
+    "typer>=0.29",
 ]
 
 [project.scripts]
