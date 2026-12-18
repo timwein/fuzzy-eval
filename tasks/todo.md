@@ -24,7 +24,7 @@ own, by running only its tests. Nothing here refers to private data.
 - [x] 1.2 `uv run ruff check .` and `uv run ruff format --check .` are clean. **Pass.** Manual: both commands are clean on all 50 files.
 - [x] 1.3 `uv run pytest` passes with no network and no `FUZZY_EVAL_DATA`. **Pass.** Manual: 227 passed with both variables unset, again with both left set in the shell, and again inside a sandbox that denies all network access.
 - [x] 1.4 `.gitignore` covers `results/`, `.env` and any path containing `fuzzy-eval-private`. **Pass.** Manual: `git check-ignore` matches `results/x.json`, `.env` and two paths that contain `fuzzy-eval-private`, and does not match a source file.
-- [x] 1.5 CI runs lint, tests and the privacy check with no secrets and no data path. **Pass.** Manual: the workflow runs exactly those four commands and names no secret, key or data path; the same four pass locally in a clean environment. The action versions were the latest releases when checked. **The workflow has not run on GitHub, because nothing has been pushed.**
+- [x] 1.5 CI runs lint, tests and the privacy check with no secrets and no data path. **Pass.** Manual: the workflow runs exactly those four commands and names no secret, key or data path; the same four pass locally in a clean environment. The action versions were the latest releases when checked. Regraded before the first push: the job's five commands pass in a fresh clone on a case-sensitive volume, with the variables GitHub Actions sets, in UTC and with no git identity. That run found two faults the first grading missed, both fixed: an action tag that does not exist, and five tests that failed once Typer forced colour (`test_cli.py`: `test_cli_output_stays_plain_when_typer_forces_a_terminal`). **The workflow's first run on GitHub is the pull request's.**
 
 ### Step 2: config, data path, privacy guard
 
@@ -118,11 +118,16 @@ own, by running only its tests. Nothing here refers to private data.
 ## Review
 
 Graded on 2026-12-18 at the end of step 8. All 70 rubric lines pass: 67 step lines, each run on
-its own, and the 3 lines that cut across steps. The suite has 227 tests.
+its own, and the 3 lines that cut across steps. The suite had 227 tests then and has 228 now.
+
+Line 1.5 was regraded before the first push, by running the CI job's commands in a fresh clone
+under GitHub's environment. The first grading had passed it on weaker evidence and missed two
+faults, which are fixed.
 
 ### Not verified
 
-- **CI on GitHub.** Nothing is pushed, so the workflow has never run there.
+- **CI on GitHub.** The workflow's first run there is the pull request's. Its commands pass in
+  a fresh clone under GitHub's environment.
 - **A real model call.** No generation request has been sent; that is step 9. The API has
   accepted the harness's requests for token counting only (both step 9 models, with and without
   the tool definitions), which checks the key, the model IDs and the request fields, but not
