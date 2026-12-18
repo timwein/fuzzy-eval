@@ -233,7 +233,8 @@ def test_report_holds_back_the_brier_score_until_fifty_forecasts_have_resolved(d
     report = build_report(data.results_dir, "2026-12")
     (row,) = report.forecasts
     assert (row.resolved, row.reportable, row.with_consensus) == (3, False, 3)
-    assert row.brier == pytest.approx(0.41 / 3) and row.skill == pytest.approx(0.18)
+    assert row.brier is None and row.brier_interval is None  # held back in the JSON too
+    assert row.skill == pytest.approx(0.18) and row.consensus_brier == pytest.approx(0.5 / 3)
     assert report.forecasts_open == 1
     text = render_markdown(report)
     assert "| claude-opus-5-5 | off | 3 | not yet reportable (3 of 50) | n/a | 3 | 0.18 |" in text
@@ -242,6 +243,8 @@ def test_report_holds_back_the_brier_score_until_fifty_forecasts_have_resolved(d
     write_forecasts(data, [forecast(i, 0.7, i % 2) for i in range(50)])
     report = build_report(data.results_dir, "2026-12")
     assert report.forecasts[0].reportable
+    assert report.forecasts[0].brier == pytest.approx(0.29)
+    assert report.forecasts[0].brier_interval is not None
     assert "| claude-opus-5-5 | off | 50 | 0.290 |" in render_markdown(report)
     assert "No forecast has resolved yet." in render_markdown(
         build_report(DataRepo(data.root / "nowhere").results_dir, "2026-12")
@@ -263,7 +266,6 @@ def test_report_scores_the_forecast_record_as_it_stood_at_the_end_of_the_month(d
     )
     in_december = build_report(data.results_dir, "2026-12")
     assert [(row.tools, row.resolved) for row in in_december.forecasts] == [("off", 1)]
-    assert in_december.forecasts[0].brier == pytest.approx(0.01)
     assert in_december.forecasts_open == 2  # the second and third; the others did not exist yet
 
     in_january = build_report(data.results_dir, "2027-01")

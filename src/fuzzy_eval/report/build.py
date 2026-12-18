@@ -170,7 +170,14 @@ class Report(Record):
 
 
 def forecast_rows(forecasts: list[Forecast]) -> list[ForecastRow]:
-    return [ForecastRow(**vars(score)) for score in score_forecasts(forecasts)]
+    """Report rows. A Brier score is left out, in the JSON too, until it is reportable."""
+    rows = []
+    for score in score_forecasts(forecasts):
+        row = ForecastRow(**vars(score))
+        if not row.reportable:
+            row.brier = row.brier_interval = None
+        rows.append(row)
+    return rows
 
 
 def _previous(reports_dir: Path, month: str) -> Report | None:
