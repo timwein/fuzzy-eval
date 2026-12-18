@@ -13,12 +13,15 @@ Public benchmarks reward what is easy to grade. This harness is built for a priv
 
 ```
 uv sync
-export ANTHROPIC_API_KEY=...
+export FUZZY_EVAL_API_KEY=...
 export FUZZY_EVAL_DATA=~/code/my-eval-data
+uv run fe privacy-check --install-hook
 uv run fe validate
 uv run fe cost estimate --suite battery --models haiku,opus
 uv run fe run --suite battery --models haiku,opus
 uv run fe grade build --run <run_id> --compare haiku opus
 ```
+
+The harness reads both variables from the shell environment; it does not read a `.env` file.
 
 See `SPEC.md` for the design and `examples/` for task formats.

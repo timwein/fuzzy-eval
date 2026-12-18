@@ -1,0 +1,40 @@
+# Run defaults and cost caps.
+
+system_prompt_id: neutral-v1
+
+# Ceiling on output tokens per call, thinking included. Calls are streamed.
+max_tokens: 32000
+
+# Reasoning effort, set explicitly and identically for every model so that comparisons
+# are like for like (the API default differs by model). Recorded in every run record.
+effort: high
+
+# Samples per task per model when --n is not given.
+samples:
+  side_by_side: 1
+  automated: 3
+
+# A real run stops once spend passes this, and will not start if its estimate is higher.
+max_run_usd: 25
+
+# Retries with backoff on rate limits and server errors (done by the API client library).
+max_retries: 5
+
+# A tool-using call may pause mid-turn; resume it at most this many times.
+max_pause_resumes: 5
+
+# Planning figure for `fe cost estimate`: output tokens per call, thinking included.
+expected_output_tokens: 10000
+
+# What each tool setting sends to the API. Tool settings come from the run, never from
+# the model's choice.
+tools:
+  none: []
+  search:
+    - {type: web_search_20260318, name: web_search, max_uses: 10}
+  search_code:
+    - {type: web_search_20260318, name: web_search, max_uses: 10}
+    - {type: code_execution_20260521, name: code_execution}
+
+# Name written into grades from the blind grading page.
+grader: tim

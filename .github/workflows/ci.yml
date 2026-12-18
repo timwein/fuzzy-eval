@@ -18,3 +18,5 @@ jobs:
       - run: uv run ruff format --check .
       # Tests use the synthetic tasks in examples/ and the mock client only.
       - run: uv run pytest
+      # CI has no data path, so this runs with an empty denylist.
+      - run: uv run fe privacy-check
