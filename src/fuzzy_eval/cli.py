@@ -6,7 +6,7 @@ import datetime as dt
 import json
 from collections import Counter
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich import box
@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from fuzzy_eval import __version__, privacy
+from fuzzy_eval import forecasts as forecast_record
 from fuzzy_eval.config import (
     API_KEY_ENV,
     DATA_ENV,
@@ -45,8 +46,10 @@ from fuzzy_eval.runner.client import AnthropicClient, Client, ClientError
 from fuzzy_eval.runner.cost import Estimate, approximate_tokens, estimate
 from fuzzy_eval.runner.mock import MockClient
 from fuzzy_eval.runner.run import Plan, execute, plan_run
+from fuzzy_eval.schemas.forecasts import Forecast
 from fuzzy_eval.schemas.runs import Arm, RunRecord
 from fuzzy_eval.schemas.tasks import TaskStatus, ToolSetting
+from fuzzy_eval.scoring.brier import MIN_REPORTABLE
 from fuzzy_eval.validation import NOT_BUILT, Loaded, load_data
 
 app = typer.Typer(name="fe", no_args_is_help=True, add_completion=False)
@@ -55,9 +58,11 @@ MARK_READY = "Inputs complete; set `status: ready` to include in runs"
 snapshot_app = typer.Typer(no_args_is_help=True, help="Manage frozen input snapshots.")
 cost_app = typer.Typer(no_args_is_help=True, help="Price a run before making it.")
 grade_app = typer.Typer(no_args_is_help=True, help="Blind side-by-side grading.")
+forecast_app = typer.Typer(no_args_is_help=True, help="The forecast record.")
 app.add_typer(snapshot_app, name="snapshot")
 app.add_typer(cost_app, name="cost")
 app.add_typer(grade_app, name="grade")
+app.add_typer(forecast_app, name="forecast")
 
 SuiteOption = Annotated[str, typer.Option("--suite", help="The module whose tasks to run.")]
 ModelsOption = Annotated[
@@ -631,3 +636,205 @@ def report_month(
         typer.echo(f"note: {note}")
     typer.echo(f"Markdown: {markdown_path}")
     typer.echo(f"JSON:     {json_path}")
+
+
+DateOption = dt.datetime | None  # Typer parses YYYY-MM-DD into a datetime at midnight
+
+
+def forecast_line(forecast: Forecast, today: dt.date) -> str:
+    if forecast.resolved_outcome is not None:
+        state = f"resolved {forecast.resolved_outcome}"
+    elif forecast.resolution_date <= today:
+        state = "due"
+    else:
+        state = "open"
+    consensus = ""
+    if forecast.consensus_probability is not None:
+        consensus = f", consensus {forecast.consensus_probability:g}"
+    return (
+        f"{forecast.forecast_id}  {state}  resolves {forecast.resolution_date}  "
+        f"{forecast.model_id}, tools {forecast.tools}: {forecast.probability:g}{consensus}"
+    )
+
+
+@forecast_app.command("add")
+def forecast_add(
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Who made the forecast: a name from config/models.yaml."),
+    ],
+    task: Annotated[
+        str | None,
+        typer.Option("--task", help="Take the forecast from this task's output in a run."),
+    ] = None,
+    run: RunOption = None,
+    sample: Annotated[
+        int, typer.Option("--sample", min=0, help="With --task: which sample to read.")
+    ] = 0,
+    probability: Annotated[
+        float | None,
+        typer.Option(
+            "--probability",
+            min=0,
+            max=1,
+            help="The forecast, 0 to 1. With --task the default is the output's final "
+            '"Probability: 0.NN" line.',
+        ),
+    ] = None,
+    question: Annotated[
+        str | None,
+        typer.Option("--question", help="Manual entry: the question, answerable yes or no."),
+    ] = None,
+    resolves: Annotated[
+        DateOption,
+        typer.Option(
+            "--resolves",
+            formats=["%Y-%m-%d"],
+            metavar="YYYY-MM-DD",
+            help="Manual entry: the date the question resolves.",
+        ),
+    ] = None,
+    resolution_source: Annotated[
+        str | None,
+        typer.Option("--resolution-source", help="Manual entry: where the outcome is read from."),
+    ] = None,
+    tools: Annotated[
+        Literal["on", "off"] | None,
+        typer.Option("--tools", help="Manual entry: whether the model had tools."),
+    ] = None,
+    consensus_probability: Annotated[
+        float | None,
+        typer.Option("--consensus-probability", min=0, max=1, help="The consensus, 0 to 1."),
+    ] = None,
+    consensus_source: Annotated[
+        str | None, typer.Option("--consensus-source", help="Where the consensus comes from.")
+    ] = None,
+    consensus_as_of: Annotated[
+        DateOption,
+        typer.Option(
+            "--consensus-as-of",
+            formats=["%Y-%m-%d"],
+            metavar="YYYY-MM-DD",
+            help="The date the consensus was read.",
+        ),
+    ] = None,
+) -> None:
+    """Add a forecast to the record: from a task's output (--task), or by hand (--question)."""
+    repo = writable_repo()
+    manual = {
+        "--question": question,
+        "--resolves": resolves,
+        "--resolution-source": resolution_source,
+        "--tools": tools,
+    }
+    consensus = {
+        "consensus_probability": consensus_probability,
+        "consensus_source": consensus_source,
+        "consensus_as_of": consensus_as_of.date() if consensus_as_of else None,
+    }
+    try:
+        spec = load_models().resolve(model)
+        if task is not None:
+            given = [name for name, value in manual.items() if value is not None]
+            if given:
+                raise fail(
+                    f"with --task, the question, date, source and tool setting come from the "
+                    f"task and the run; leave out {', '.join(given)}"
+                )
+            summary, records = find_run(repo.results_dir, run, [spec.id])
+            forecast = forecast_record.from_run(
+                load_data(repo), summary, records, task, spec.id, sample, probability, **consensus
+            )
+        else:
+            missing = [
+                name
+                for name, value in {**manual, "--probability": probability}.items()
+                if value is None
+            ]
+            if missing:
+                raise fail(
+                    f"a manual entry needs {', '.join(missing)}. To read a task's output "
+                    "instead, pass --task"
+                )
+            if run is not None or sample:
+                raise fail("--run and --sample only apply with --task")
+            forecast = forecast_record.build(
+                source="chat",
+                model_id=spec.id,
+                question=question,
+                resolution_date=resolves.date(),
+                resolution_source=resolution_source,
+                probability=probability,
+                tools=tools,
+                created_at=dt.datetime.now(dt.UTC),
+                **consensus,
+            )
+        forecast = forecast_record.add(repo.results_dir, forecast)
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    typer.echo(f"Added {forecast_line(forecast, forecast_record.today())}")
+    typer.echo(f"    {forecast.question}")
+    if forecast.consensus_probability is None:
+        typer.echo("    No consensus recorded, so this forecast will not count toward skill.")
+    typer.echo(f"Record: {forecast_record.forecasts_path(repo.results_dir)}")
+
+
+@forecast_app.command("resolve")
+def forecast_resolve(
+    forecast_id: Annotated[str, typer.Argument(help="The forecast's ID, from `fe forecast list`.")],
+    outcome: Annotated[
+        int,
+        typer.Option("--outcome", min=0, max=1, help="1 if it happened, 0 if it did not."),
+    ],
+) -> None:
+    """Record how a forecast turned out."""
+    repo = writable_repo()
+    try:
+        forecast = forecast_record.resolve(repo.results_dir, forecast_id, outcome)
+        resolved = sum(
+            1
+            for other in forecast_record.load(repo.results_dir)
+            if other.resolved_outcome is not None
+        )
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    typer.echo(f"Resolved {forecast.forecast_id} as {outcome}: {forecast.question}")
+    typer.echo(
+        f"    The forecast was {forecast.probability:g}; squared error "
+        f"{(forecast.probability - outcome) ** 2:.4f}."
+    )
+    typer.echo(
+        f"{count(resolved, 'forecast')} resolved so far. A Brier score is reported from "
+        f"{MIN_REPORTABLE}; see `fe report`."
+    )
+
+
+@forecast_app.command("list")
+def forecast_list(
+    due: Annotated[
+        bool,
+        typer.Option("--due", help="Only unresolved forecasts whose date has arrived."),
+    ] = False,
+) -> None:
+    """List the forecast record, earliest resolution date first."""
+    repo = writable_repo()
+    try:
+        forecasts = forecast_record.load(repo.results_dir)
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    today = forecast_record.today()
+    waiting = forecast_record.due(forecasts, today)
+    shown = waiting if due else sorted(forecasts, key=lambda f: (f.resolution_date, f.created_at))
+    for forecast in shown:
+        typer.echo(forecast_line(forecast, today))
+        typer.echo(f"    {forecast.question}")
+        typer.echo(f"    Outcome from: {forecast.resolution_source}")
+    resolved = sum(1 for forecast in forecasts if forecast.resolved_outcome is not None)
+    typer.echo(
+        f"{count(len(forecasts), 'forecast')}: {resolved} resolved, "
+        f"{len(forecasts) - resolved} open, of which {len(waiting)} due"
+    )
+    if waiting:
+        typer.echo("Resolve a due forecast with `fe forecast resolve <id> --outcome 0|1`.")
+    elif due:
+        typer.echo("No forecast is due.")

@@ -8,9 +8,10 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from fuzzy_eval import forecasts as forecast_record
 from fuzzy_eval.config import ConfigError, load_yaml
 from fuzzy_eval.grading.ingest import Judged, grades_path, judge
-from fuzzy_eval.io.results import list_runs, read_json, read_jsonl, write_json
+from fuzzy_eval.io.results import list_runs, read_json, write_json
 from fuzzy_eval.runner.run import harness_git_sha
 from fuzzy_eval.schemas.base import Record
 from fuzzy_eval.schemas.forecasts import Forecast
@@ -168,11 +169,6 @@ class Report(Record):
     notes: list[str]
 
 
-def read_forecasts(results_dir: Path) -> list[Forecast]:
-    path = results_dir / "forecasts" / "forecasts.jsonl"
-    return read_jsonl(path, Forecast) if path.is_file() else []
-
-
 def forecast_rows(forecasts: list[Forecast]) -> list[ForecastRow]:
     return [ForecastRow(**vars(score)) for score in score_forecasts(forecasts)]
 
@@ -203,7 +199,8 @@ def _verdicts(reports_dir: Path, month: str, notes: list[str]) -> dict[str, str]
 def build_report(results_dir: Path, month: str, now: dt.datetime | None = None) -> Report:
     """Score the month's graded runs, the forecast record, and the month's spend.
 
-    The month's runs are the real runs created in it (UTC). Mock runs never count.
+    The month's runs are the real runs created in it (UTC). Mock runs never count. The
+    forecast record is cumulative: it is scored as it stood at the end of the month.
     """
     if not MONTH.fullmatch(month):
         raise ReportError(f"{month!r} is not a month; use YYYY-MM")
@@ -235,7 +232,11 @@ def build_report(results_dir: Path, month: str, now: dt.datetime | None = None) 
         notes.append("No real run was made in this month.")
     elif not graded:
         notes.append("No grades have been ingested for this month's runs.")
-    forecasts = read_forecasts(results_dir)
+    year, number_of_month = (int(part) for part in month.split("-"))
+    month_end = dt.datetime(
+        year + number_of_month // 12, number_of_month % 12 + 1, 1, tzinfo=dt.UTC
+    )
+    forecasts = forecast_record.as_of(forecast_record.load(results_dir), month_end)
     return Report(
         month=month,
         generated_at=now or dt.datetime.now(dt.UTC),
@@ -343,7 +344,8 @@ def render_markdown(report: Report) -> str:
             "Brier score: mean squared error of the probability, over resolved forecasts; "
             f"lower is better. It is reported once {MIN_REPORTABLE} forecasts have resolved. "
             "Skill: 1 minus the model's Brier score over the consensus's, on forecasts with a "
-            "recorded consensus; above zero beats consensus. Intervals: bootstrap.",
+            "recorded consensus; above zero beats consensus. Intervals: bootstrap. The "
+            "record is cumulative, as it stood at the end of the month.",
             "",
         ]
         rows = []

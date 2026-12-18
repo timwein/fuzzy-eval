@@ -10,7 +10,7 @@ import re
 import pytest
 from typer.testing import CliRunner
 
-from conftest import grades_file, rewrite_yaml, side_by_side_tasks
+from conftest import Scripted, grades_file, rewrite_yaml, side_by_side_tasks
 from fuzzy_eval import cli
 from fuzzy_eval.cli import app
 from fuzzy_eval.config import load_defaults, load_models
@@ -19,7 +19,6 @@ from fuzzy_eval.grading.page import build_grading, render_markdown
 from fuzzy_eval.grading.pairs import GradingError, orientations
 from fuzzy_eval.io.data_repo import DataRepo
 from fuzzy_eval.io.results import ResultsError, find_run, read_json, read_run
-from fuzzy_eval.runner.client import ModelResponse
 from fuzzy_eval.runner.mock import MockClient
 from fuzzy_eval.runner.run import execute, plan_run
 from fuzzy_eval.schemas.grades import Grades
@@ -220,22 +219,6 @@ def test_ingest_does_not_overwrite_different_grades_unless_asked(graded, tmp_pat
     with pytest.raises(GradingError, match="pass --replace"):
         ingest(data.results_dir, second)
     assert len(ingest(data.results_dir, second, replace=True).grades.items) == 2
-
-
-class Scripted(MockClient):
-    """A mock whose answers the test chooses, per task and model."""
-
-    def __init__(self, answers: dict[tuple[str, str], tuple[str | None, str]]) -> None:
-        super().__init__()
-        self.answers = answers
-
-    def send(self, request: dict) -> ModelResponse:
-        response = super().send(request)
-        prompt = request["messages"][0]["content"][-1]["text"]
-        for (question, model), (text, stop_reason) in self.answers.items():
-            if prompt.startswith(question) and request["model"] == model:
-                return ModelResponse(response.model, text or "", stop_reason, response.usage, [])
-        return response
 
 
 def test_html_in_a_model_output_is_escaped(data):

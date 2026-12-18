@@ -248,6 +248,34 @@ def test_report_holds_back_the_brier_score_until_fifty_forecasts_have_resolved(d
     )
 
 
+def test_report_scores_the_forecast_record_as_it_stood_at_the_end_of_the_month(data):
+    december = dt.datetime(2026, 12, 20, tzinfo=dt.UTC)
+    january = dt.datetime(2027, 1, 5, tzinfo=dt.UTC)
+    write_forecasts(
+        data,
+        [
+            forecast(1, 0.9, 1, resolved_at=december),
+            forecast(2, 0.6, 0, resolved_at=january),  # resolved after December ended
+            forecast(3, 0.2, None),
+            forecast(4, 0.5, None, created_at=january),  # made after December ended
+            forecast(5, 0.5, 1, created_at=january, resolved_at=january, tools="on"),
+        ],
+    )
+    in_december = build_report(data.results_dir, "2026-12")
+    assert [(row.tools, row.resolved) for row in in_december.forecasts] == [("off", 1)]
+    assert in_december.forecasts[0].brier == pytest.approx(0.01)
+    assert in_december.forecasts_open == 2  # the second and third; the others did not exist yet
+
+    in_january = build_report(data.results_dir, "2027-01")
+    assert [(row.tools, row.resolved) for row in in_january.forecasts] == [("off", 2), ("on", 1)]
+    assert in_january.forecasts_open == 2
+
+    # Every forecast here was made on or after 1 December, so November's record is empty.
+    in_november = build_report(data.results_dir, "2026-11")
+    assert in_november.forecasts == [] and in_november.forecasts_open == 0
+    assert "as it stood at the end of the month" in render_markdown(in_january)
+
+
 def test_month_must_be_a_month(data):
     for bad in ("2026-13", "2026-1", "December", "2026-12-01", "../2026-12"):
         with pytest.raises(ReportError, match="is not a month"):

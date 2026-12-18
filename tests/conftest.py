@@ -17,6 +17,8 @@ from ruamel.yaml import YAML
 
 from fuzzy_eval.config import EXAMPLES_DIR
 from fuzzy_eval.io.data_repo import DataRepo
+from fuzzy_eval.runner.client import ModelResponse
+from fuzzy_eval.runner.mock import MockClient
 from fuzzy_eval.schemas.forecasts import Forecast
 from fuzzy_eval.schemas.grades import GradingKey
 
@@ -129,3 +131,19 @@ def forecast(index: int, probability: float, outcome: int | None, **fields) -> F
         **fields,
     }
     return Forecast(**values)
+
+
+class Scripted(MockClient):
+    """A mock whose answers the test chooses, per task and model."""
+
+    def __init__(self, answers: dict[tuple[str, str], tuple[str | None, str]]) -> None:
+        super().__init__()
+        self.answers = answers
+
+    def send(self, request: dict) -> ModelResponse:
+        response = super().send(request)
+        prompt = request["messages"][0]["content"][-1]["text"]
+        for (question, model), (text, stop_reason) in self.answers.items():
+            if prompt.startswith(question) and request["model"] == model:
+                return ModelResponse(response.model, text or "", stop_reason, response.usage, [])
+        return response

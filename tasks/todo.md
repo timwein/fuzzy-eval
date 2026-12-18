@@ -12,7 +12,7 @@ Every rubric line names the test (or manual check) that proves it. Nothing here 
 - [x] Step 5: runner
 - [x] Step 6: blind grading page
 - [x] Step 7: scoring and report
-- [ ] Step 8: forecast record
+- [x] Step 8: forecast record
 - [ ] Stop before step 9 with a cost estimate
 
 ## Rubric
