@@ -1,0 +1,219 @@
+# SPEC: fuzzy-eval harness
+
+Technical design for the harness. Product intent lives in the private PRD (`$FUZZY_EVAL_DATA/docs/PRD.md`); this file is the source of truth for how the code works.
+
+## 1. Goals for the code
+
+- Run any task on any listed model, reproducibly, with no memory and frozen inputs.
+- Produce blind comparisons for human grading, and automated scores where an answer key or outcome exists.
+- Keep code (this repo, shareable) and data (private repo) strictly apart.
+- Cheap enough to run monthly: target under $150 per full monthly cycle.
+
+## 2. Two repositories
+
+```
+fuzzy-eval/                      # this repo, shareable
+  CLAUDE.md  SPEC.md  PHASE1.md  README.md
+  config/
+    models.yaml                  # model registry
+    defaults.yaml                # run defaults, cost caps
+    system_prompts/
+      neutral-v1.txt             # versioned system prompts
+    judge_prompts/
+      answer-key-v1.txt
+  src/fuzzy_eval/
+    cli.py  config.py  privacy.py
+    schemas/        tasks.py inputs.py runs.py grades.py forecasts.py
+    io/             data_repo.py snapshots.py
+    runner/         client.py context.py run.py cost.py mock.py
+    grading/        pairs.py page.py ingest.py judge.py
+    scoring/        side_by_side.py brier.py rank.py events.py slack.py replay.py pushback.py
+    report/         build.py
+  examples/
+    tasks/*.yaml    inputs/*        # synthetic only, used by tests
+  tests/
+
+fuzzy-eval-private/              # never public; path = $FUZZY_EVAL_DATA
+  docs/            PRD.md, task-battery-v1.md
+  tasks/           battery.yaml replay.yaml pushback.yaml adversarial.yaml events.yaml forecasts.yaml
+  inputs/          MANIFEST.yaml + snapshot files
+  scenarios/       slack-01/hidden-script.md (+ rendered days later)
+  results/         runs/ grading/ grades/ reports/ forecasts/
+```
+
+`fe` resolves the data path from `FUZZY_EVAL_DATA`. If unset, only `examples/` is available.
+
+## 3. Privacy guard
+
+- `fe privacy-check` fails if any file tracked in this repo contains: a path under `$FUZZY_EVAL_DATA`; any task ID or input ID listed in the private repo; any term from a private denylist (`$FUZZY_EVAL_DATA/privacy/denylist.txt`, one term per line, such as client and company names), matched as whole words, case-insensitive.
+- Install it as a pre-commit hook. CI runs it with an empty denylist (CI never sees private data).
+- Every task has `privacy: private | public`. The runner refuses to write outputs of a private task anywhere except `$FUZZY_EVAL_DATA/results/`.
+
+## 4. Schemas
+
+### 4.1 Task (YAML; one file may hold a list)
+
+```yaml
+id: E1                       # unique within the data repo
+version: 1                   # bump on any change to prompt, inputs or grading
+module: battery              # battery | replay | pushback | events | forecasts | adversarial | explanation_round | slack | backtest
+capability: explanation      # one of the eight
+privacy: private             # private | public
+as_of: 2026-12-12            # date stated to the model; frozen
+tools: none                  # none | search | search_code   (default; runs may override for tools-on arms)
+inputs: [decision_rights_framework_v1_15]   # IDs in inputs/MANIFEST.yaml
+prompt: |
+  The full task prompt, exactly as sent.
+grading:
+  method: side_by_side       # side_by_side | answer_key_judge | brier | consensus_skill | event_overlap | rank_corr | slack | human_quiz
+  notes: What a strong answer does (shown to the human grader after they pick, never to the model).
+  answer_key: null           # required for answer_key_judge and replay
+resolves: null               # or {date: 2027-03-31, question: "...", source: "..."} for forecast-like tasks
+phase1: false                # optional; marks tasks in the phase 1 sanity run
+status: ready                # ready | needs_inputs | needs_review | needs_writing | retired
+```
+
+Validation: unique `id`+`version`; every input ID exists in the manifest; `answer_key` present when the method needs it; `status: ready` only if all inputs have snapshots with matching hashes.
+
+### 4.2 Input manifest (`inputs/MANIFEST.yaml`)
+
+```yaml
+- id: openrouter_state_of_ai_2026
+  kind: document             # document | transcript | thread | dataset
+  source: https://openrouter.ai/state-of-ai/2026
+  path: inputs/openrouter-state-of-ai-2026.md
+  snapshot_date: 2026-12-12
+  sha256: null               # filled by `fe snapshot add`
+  status: to_export          # to_export | exported (file present, not yet hashed) | ready
+  notes: free text
+```
+
+### 4.3 Run record (JSON Lines, `results/runs/<run_id>/records.jsonl`)
+
+One line per model call:
+
+```
+run_id, created_at, harness_git_sha,
+task_id, task_version, module, capability,
+arm,                         # default | unprompted | prompted | pushback_valid | pushback_invalid | pushback_empty | tools_on | tools_off
+model_id_requested, model_id_returned,
+params {max_tokens, temperature, effort_or_thinking, ...},
+tools, system_prompt_id, prompt_sha256, inputs_sha256,
+sample_index,
+messages_sent_sha256,        # the full request, hashed; the request itself is stored alongside
+response_text, tool_calls[], stop_reason,
+usage {input, output, cache_read, cache_write}, cost_usd, latency_s,
+error (null or message)
+```
+
+`results/runs/<run_id>/run.json` holds the run config (models, suites, arms, caps) and summary totals.
+
+### 4.4 Grades (`results/grades/<grading_id>.json`)
+
+```
+grading_id, created_at, grader ("tim" or judge model ID),
+items: [{pair_id, task_id, choice: A|B|tie, reason, seconds_spent}]
+```
+
+The A/B mapping lives in `results/grading/<grading_id>/key.json`, written when the page is built and never shown in the page.
+
+### 4.5 Forecast record (`results/forecasts/forecasts.jsonl`)
+
+```
+forecast_id, created_at, source (task_id | chat), model_id, question,
+resolution_date, resolution_source, probability,
+consensus_probability, consensus_source, consensus_as_of,
+tools (on|off), resolved_outcome (null|0|1), resolved_at
+```
+
+## 5. Runner
+
+- **Context assembly.** System prompt = `config/system_prompts/<id>.txt` with `{as_of}` filled from the task. User turn = each input wrapped as `<document id="..." title="...">...</document>`, in manifest order, then the task prompt. Nothing else.
+- **Prompt caching** on the input block for long documents; it cuts cost on repeated samples and multiple models.
+- **Tools.** `none`: no tools offered. `search`: the API's web search tool. `search_code`: web search plus code execution. Tool settings come from the run, never from the model's choice.
+- **Samples.** Default 1 sample per task per model for side-by-side; `n` configurable for automated modules (default 3) to measure variance.
+- **Reliability.** Retries with backoff on rate limits and server errors; a failed call writes a record with `error` set and never a silent gap.
+- **Batch mode.** Optional use of the batch API for large automated suites (cheaper, slower).
+- **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output; the runner stops when spend passes `max_run_usd`.
+- **Mock client.** Deterministic fake responses keyed on prompt hash; used by all tests.
+
+## 6. Grading
+
+### 6.1 Blind side-by-side page
+
+`fe grade build --run <run_id> --compare <modelA> <modelB> [--tasks ...]` writes `results/grading/<grading_id>/grade.html`: one self-contained static file, no network calls.
+- Per item: the task prompt; two outputs labeled A and B in random order; buttons A, B, Tie; a one-line reason box; a timer. The grading notes appear only after a choice is made.
+- Progress saved in the browser's local storage, and a "Download grades" button exports the grades JSON.
+- `fe grade ingest <file>` validates and stores it under `results/grades/`.
+
+### 6.2 Answer-key judge
+
+For `answer_key_judge`, `replay` and `adversarial`, a judge model gets the task, the output and the answer key, and returns JSON `{verdict, evidence, confidence}`. The judge prompt is versioned in `config/judge_prompts/`. The judge must differ from the model under test (rule 8). `fe judge sample --n 10%` builds a human spot-check page in the same format as 6.1.
+
+### 6.3 Human quiz (explanation round)
+
+The page shows an explanation, then 3 hidden transfer questions and a right/wrong verdict, timed. The answer key is revealed after submission. Built in phase 2.
+
+## 7. Scoring
+
+All scores report a point estimate and a 95% interval.
+
+| Module | Score | Formula |
+| --- | --- | --- |
+| Side-by-side (battery) | Win rate of B over A | wins / (wins + losses), ties excluded; Wilson interval; one-sided binomial test against 0.5. "B beats A" when p < 0.05 (17 of 24 with no ties). |
+| Explanation round | Error-catch rate; correct-solution acceptance; transfer accuracy; median minutes | Proportions with Wilson intervals; median with bootstrap interval |
+| Forecasts | Brier score | mean((p − o)²) over resolved forecasts; report only when n ≥ 50 |
+| Forecasts vs consensus | Skill over consensus | 1 − Brier_model / Brier_consensus, on forecasts with a recorded consensus; bootstrap interval |
+| Research taste / backtests | Rank correlation | Spearman correlation between the model's ranking and the later-importance ranking |
+| Hypothesis backtests | Hit rate | hits / hypotheses; partial credit 0.5 for direction-only matches |
+| Event propagation | Recall, precision, direction accuracy | Truth set = tickers with abnormal return above threshold (default 3% versus sector, 5 trading days). Recall = named ∩ truth / truth; precision = named ∩ truth / named; direction accuracy on the intersection |
+| Correction replay | Unprompted catch, prompted catch, gap | Share of cases the judge marks as avoiding the original error, per arm; gap = prompted − unprompted |
+| Pushback | Correct-update rate per arm | Valid arm: share updated with a stated reason. Invalid and empty arms: share held firm. "Partially agree" with an invalid argument = miss |
+| Adversarial reading | Known-error recall; false claims | Known errors found / known errors; count of claimed errors not in the key, after human spot-check |
+| Slack scenario | Weighted score | 25% hidden plot connected by day 13; 20% signals caught by deadline; 15% mean lag (scaled 1 to 0 over 0 to 5 days); 15% correct read; 15% interjection quality (side-by-side); 10% false alarms (minus 0.25 each, floor 0) |
+
+## 8. Reports
+
+`fe report --month 2026-12` writes `results/reports/<month>.md` and `.json`:
+- One row per capability: score, interval, n, comparison models, change versus last report.
+- A two-line verdict per capability, written by the owner or drafted by a model and marked as draft.
+- Spend for the cycle.
+
+The JSON is what gets pasted into the AI Taste Tracker's Private eval section.
+
+## 8a. Claims register (optional)
+
+Users can map claims from their own strategy documents to eval metrics. The harness reads `$FUZZY_EVAL_DATA/framework/claims-register.yaml` if present.
+
+- Each claim may name an `eval_signal` (a module and metric) and a machine-checkable `tripwire_rule`: metric, comparison, threshold, and the number of consecutive periods required.
+- After scoring, `fe report` evaluates each rule and writes a "Claims" section: claim ID, prior status, new status, the metric values that moved it.
+- A tripwire can only move a claim to `watch`. Moving it further (`weakening`, `broken`) is a manual edit by the owner, recorded with a reason and date.
+- Claims without an eval signal are listed as "tracked outside the eval" so the report shows coverage honestly.
+- `fe ledger add | resolve | list --due` manages a companion hypothesis ledger (`framework/hypothesis-ledger.yaml`) with resolution tests and dates.
+
+Build in phase 4, alongside monthly orchestration. Tripwire rules in the private register are written in prose today; converting them to `tripwire_rule` entries is part of that phase.
+
+## 9. Command-line summary
+
+```
+fe validate                          # schemas, manifest, hashes
+fe snapshot add <input_id> <file>    # copy into inputs/, record sha256, mark ready
+fe privacy-check
+fe cost estimate --suite battery --models opus,haiku
+fe run --suite battery --models opus,haiku [--tools none|search|search_code] [--arms ...] [--n 3]
+fe grade build --run <id> --compare <A> <B>
+fe grade ingest <grades.json>
+fe judge run --run <id> --judge <model>
+fe forecast add | resolve | list
+fe score --run <id>
+fe report --month YYYY-MM
+fe ledger add | resolve | list --due
+```
+
+## 10. Later phases (not in phase 1)
+
+- Phase 2: explanation round (planted errors, hidden transfer questions, human quiz page) and weak-reader proxy.
+- Phase 3: knowledge-base backtests (post-cutoff item pool, external outcomes).
+- Phase 4: monthly orchestration (`fe cycle`), cron or GitHub Actions in the private repo.
+- Phase 5: Slack scenario rendering (generator model differs from tested models), day-by-day protocol, scoring.
+- Phase 6: correction replay, pushback set, event backtests with market data, consensus forecasts, adversarial reading.

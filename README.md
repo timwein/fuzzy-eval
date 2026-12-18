@@ -1,0 +1,24 @@
+# fuzzy-eval
+
+A small harness for tracking how language models improve on hard-to-grade work: explaining complex solutions so humans can check them, calibrated judgment, hypothesis generation, research taste, reading organizations, multi-order reasoning, market judgment, and catching their own errors.
+
+Public benchmarks reward what is easy to grade. This harness is built for a private test set drawn from your own work, graded blind and side by side, or against outcomes that resolve after the model answered.
+
+## How it is organized
+
+- **This repo:** code, configuration, synthetic examples. Shareable.
+- **Your data repo (private):** your tasks, input documents and results. Point the harness at it with `FUZZY_EVAL_DATA=/path/to/your-private-repo`. Keep it private: a test set that ends up public ends up in training data.
+
+## Quick start
+
+```
+uv sync
+export ANTHROPIC_API_KEY=...
+export FUZZY_EVAL_DATA=~/code/my-eval-data
+uv run fe validate
+uv run fe cost estimate --suite battery --models haiku,opus
+uv run fe run --suite battery --models haiku,opus
+uv run fe grade build --run <run_id> --compare haiku opus
+```
+
+See `SPEC.md` for the design and `examples/` for task formats.
