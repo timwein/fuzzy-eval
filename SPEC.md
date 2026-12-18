@@ -54,14 +54,14 @@ fuzzy-eval-private/              # never public; path = $FUZZY_EVAL_DATA
 ### 4.1 Task (YAML; one file may hold a list)
 
 ```yaml
-id: E1                       # unique within the data repo
+id: EX1                      # unique within the data repo
 version: 1                   # bump on any change to prompt, inputs or grading
 module: battery              # battery | replay | pushback | events | forecasts | adversarial | explanation_round | slack | backtest
 capability: explanation      # one of the eight
 privacy: private             # private | public
 as_of: 2026-12-12            # date stated to the model; frozen
 tools: none                  # none | search | search_code   (default; runs may override for tools-on arms)
-inputs: [decision_rights_framework_v1_15]   # IDs in inputs/MANIFEST.yaml
+inputs: [ex_bakery_memo]     # IDs in inputs/MANIFEST.yaml
 prompt: |
   The full task prompt, exactly as sent.
 grading:
@@ -78,10 +78,10 @@ Validation: unique `id`+`version`; every input ID exists in the manifest; `answe
 ### 4.2 Input manifest (`inputs/MANIFEST.yaml`)
 
 ```yaml
-- id: openrouter_state_of_ai_2026
+- id: ex_bakery_memo
   kind: document             # document | transcript | thread | dataset
-  source: https://openrouter.ai/state-of-ai/2026
-  path: inputs/openrouter-state-of-ai-2026.md
+  source: synthetic example
+  path: inputs/ex-bakery-memo.md
   snapshot_date: 2026-12-12
   sha256: null               # filled by `fe snapshot add`
   status: to_export          # to_export | exported (file present, not yet hashed) | ready
