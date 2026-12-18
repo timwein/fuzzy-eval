@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind grading</title>
+<style>
+  :root {
+    --ink: #1c1c1a; --muted: #6b6a65; --line: #d9d6cc; --paper: #faf9f5; --card: #ffffff;
+    --accent: #2f5d50; --accent-ink: #ffffff; --warn: #8a4b12; --soft: #f1efe7;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 16px; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  header {
+    position: sticky; top: 0; z-index: 2; background: var(--paper);
+    border-bottom: 1px solid var(--line); padding: 0.6rem 1.25rem;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
+  }
+  header h1 { font-size: 1rem; margin: 0; font-weight: 650; }
+  header .id { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  header .spacer { flex: 1; }
+  main { max-width: 96rem; margin: 0 auto; padding: 1rem 1.25rem 4rem; }
+  button {
+    font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    border-radius: 6px; padding: 0.4rem 0.8rem; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
+  .notice {
+    border: 1px solid var(--warn); color: var(--warn); background: #fff8ef; border-radius: 6px;
+    padding: 0.5rem 0.75rem; margin-bottom: 1rem; font-size: 0.9rem;
+  }
+  .itembar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
+  .itembar h2 { font-size: 1.05rem; margin: 0; }
+  .itembar .task { color: var(--muted); font-size: 0.85rem; }
+  .itembar .timer { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  section.card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 0.9rem 1.1rem; margin-bottom: 1rem;
+  }
+  section.card > h3 {
+    font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+    margin: 0 0 0.5rem; font-weight: 650;
+  }
+  .prompt { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
+  .outputs { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+  @media (max-width: 60rem) { .outputs { grid-template-columns: 1fr; } }
+  .output { overflow-wrap: anywhere; min-width: 0; }
+  .output h1, .output h2, .output h3, .output h4 { line-height: 1.25; margin: 1.1em 0 0.4em; }
+  .output h1 { font-size: 1.3rem; } .output h2 { font-size: 1.15rem; }
+  .output h3 { font-size: 1.05rem; } .output h4 { font-size: 1rem; }
+  .output > :first-child { margin-top: 0; }
+  .output > :last-child { margin-bottom: 0; }
+  .output pre {
+    background: var(--soft); padding: 0.6rem 0.75rem; border-radius: 6px; overflow-x: auto;
+    font-size: 0.85rem;
+  }
+  .output code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+  .output table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 0.92rem; }
+  .output th, .output td { border: 1px solid var(--line); padding: 0.3rem 0.55rem; text-align: left; }
+  .output th { background: var(--soft); }
+  .output blockquote { margin: 0.8em 0; padding-left: 0.9rem; border-left: 3px solid var(--line); color: var(--muted); }
+  .output a { color: var(--accent); }
+  .choice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+  .choice label.option {
+    border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.85rem; cursor: pointer;
+    background: var(--card); user-select: none;
+  }
+  .choice input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+  .choice input[type="radio"]:checked + span { font-weight: 650; }
+  .choice label.option.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .choice input[type="radio"]:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .choice.locked label.option { cursor: default; opacity: 0.6; }
+  .choice.locked label.option.selected { opacity: 1; }
+  .reason { flex: 1 1 18rem; min-width: 12rem; }
+  .reason input {
+    width: 100%; font: inherit; padding: 0.4rem 0.6rem; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--card); color: var(--ink);
+  }
+  .reason input:disabled { background: var(--soft); }
+  .locked-note { color: var(--muted); font-size: 0.85rem; margin: 0.5rem 0 0; }
+  .notes { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  #json {
+    width: 100%; margin-top: 0.5rem; border: 1px solid var(--line); border-radius: 6px;
+    padding: 0.5rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.8rem; background: var(--soft); color: var(--ink);
+  }
+  nav.pager { display: flex; gap: 0.6rem; align-items: center; }
+  nav.pager .dots { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0 0.4rem; }
+  nav.pager .dot {
+    width: 1.7rem; height: 1.7rem; padding: 0; border-radius: 50%; font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+  nav.pager .dot.done { background: var(--soft); border-color: var(--muted); }
+  nav.pager .dot.current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Blind grading</h1>
+  <span class="id" id="grading-id"></span>
+  <span class="spacer"></span>
+  <span id="progress"></span>
+  <button type="button" id="download" class="primary" disabled>Download grades</button>
+  <button type="button" id="show-json" class="quiet" disabled>Show as text</button>
+  <button type="button" id="reset" class="quiet">Start over</button>
+</header>
+<main>
+  <div class="notice" id="storage-warning" hidden>
+    This browser is not saving progress for this page. Finish and download in one sitting.
+  </div>
+  <section class="card" id="json-card" hidden>
+    <h3>Grades file</h3>
+    <p class="locked-note">If the download does not start, save this text as a .json file
+      and pass that file to <code>fe grade ingest</code>.</p>
+    <textarea id="json" readonly rows="10" spellcheck="false"></textarea>
+  </section>
+  <div class="itembar">
+    <h2 id="item-title"></h2>
+    <span class="task" id="item-task"></span>
+    <span class="timer" id="timer" title="Time spent on this item"></span>
+  </div>
+  <section class="card">
+    <h3>Task prompt</h3>
+    <pre class="prompt" id="prompt"></pre>
+  </section>
+  <div class="outputs">
+    <section class="card"><h3>Output A</h3><div class="output" id="output-a"></div></section>
+    <section class="card"><h3>Output B</h3><div class="output" id="output-b"></div></section>
+  </div>
+  <section class="card">
+    <h3>Which is better?</h3>
+    <div class="choice" id="choice">
+      <label class="option"><input type="radio" name="choice" value="A"><span>A</span></label>
+      <label class="option"><input type="radio" name="choice" value="B"><span>B</span></label>
+      <label class="option"><input type="radio" name="choice" value="tie"><span>Tie</span></label>
+      <label class="reason"><input type="text" id="reason" maxlength="300"
+        placeholder="One-line reason" autocomplete="off" aria-label="One-line reason"></label>
+      <button type="button" id="confirm" class="primary" disabled>Confirm</button>
+    </div>
+    <p class="locked-note" id="locked-note" hidden>
+      Confirmed. The choice and reason are locked, and the grading notes are shown below.
+    </p>
+  </section>
+  <section class="card" id="notes-card" hidden>
+    <h3>Grading notes</h3>
+    <p class="notes" id="notes"></p>
+  </section>
+  <nav class="pager">
+    <button type="button" id="prev">Previous</button>
+    <span class="dots" id="dots"></span>
+    <button type="button" id="next">Next</button>
+  </nav>
+</main>
+<script type="application/json" id="grading-data">__GRADING_DATA__</script>
+<script>__SCRIPT__</script>
+</body>
+</html>

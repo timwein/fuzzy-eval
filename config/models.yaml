@@ -1,0 +1,28 @@
+# Model registry. The harness only ever calls the exact IDs listed here (CLAUDE.md rule 6).
+#
+# IDs were confirmed against GET /v1/models, and prices against
+# https://platform.claude.com/docs/en/about-claude/pricing, on the `checked` date.
+# Prices are USD per million tokens. Re-check both before relying on a cost estimate.
+checked: 2026-12-18
+
+# Web search is billed per search, on top of tokens.
+web_search_usd_per_1000: 10.00
+
+models:
+  haiku:
+    id: claude-haiku-5-5
+    prices: {input: 0.10, output: 0.50, cache_write_5m: 0.125, cache_read: 0.01}
+    # A request whose prompt (input plus cache reads and writes) is over this size is
+    # billed at the higher rates, for the whole request.
+    long_prompt:
+      over_input_tokens: 100000
+      prices: {input: 0.50, output: 2.50, cache_write_5m: 0.625, cache_read: 0.05}
+  sonnet:
+    id: claude-sonnet-5-5
+    prices: {input: 2.00, output: 10.00, cache_write_5m: 2.50, cache_read: 0.10}
+  opus:
+    id: claude-opus-5-5
+    prices: {input: 4.00, output: 20.00, cache_write_5m: 5.00, cache_read: 0.20}
+  fable:
+    id: claude-fable-5-2
+    prices: {input: 8.00, output: 40.00, cache_write_5m: 10.00, cache_read: 0.20}

@@ -1,6 +1,12 @@
+# Results never live in this repo (see CLAUDE.md). This entry is a backstop.
 results/
 .env
+*fuzzy-eval-private*
+
 .venv/
 __pycache__/
 *.pyc
-*fuzzy-eval-private*
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/

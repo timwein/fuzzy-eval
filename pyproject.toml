@@ -1,0 +1,42 @@
+[project]
+name = "fuzzy-eval"
+version = "0.1.0"
+description = "Harness for measuring language-model progress on hard-to-grade capabilities"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.23",
+    "markdown-it-py>=3.0",
+    "pydantic>=2.7",
+    "rich>=13.0",
+    "ruamel.yaml>=0.18",
+    "typer>=0.29",
+]
+
+[project.scripts]
+fe = "fuzzy_eval.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fuzzy_eval"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
