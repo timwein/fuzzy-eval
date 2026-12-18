@@ -7,7 +7,7 @@ Every rubric line names the test (or manual check) that proves it. Nothing here 
 
 - [x] Step 1: scaffold
 - [x] Step 2: config, data path, privacy guard
-- [ ] Step 3: schemas and validation
+- [x] Step 3: schemas and validation
 - [ ] Step 4: snapshots
 - [ ] Step 5: runner
 - [ ] Step 6: blind grading page

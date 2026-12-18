@@ -1,0 +1,18 @@
+# Inputs for the example tasks. Everything here is synthetic.
+# The harness sends a task's documents in the order they are listed in this file.
+- id: ex_bakery_orders
+  kind: dataset
+  source: synthetic example
+  path: inputs/ex-bakery-orders.md
+  snapshot_date: 2026-12-01
+  sha256: 3db402f9e4e9eb190f509fe4cf5828b644c7a6d9c3e6e7e9a1cdc0e0f6e86835
+  status: ready
+  notes: Invented weekly order counts.
+- id: ex_bakery_memo
+  kind: document
+  source: synthetic example
+  path: inputs/ex-bakery-memo.md
+  snapshot_date: 2026-12-01
+  sha256: 27195746c61a48425e49484d806122023d50abad3bd2be9f616c585e3a8d98cf
+  status: ready
+  notes: Invented memo with one planted arithmetic error.

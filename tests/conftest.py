@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import shutil
 import socket
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+from ruamel.yaml import YAML
+
+from fuzzy_eval.config import EXAMPLES_DIR
+from fuzzy_eval.io.data_repo import DataRepo
 
 
 @pytest.fixture(autouse=True)
@@ -44,3 +51,20 @@ def git_repo(tmp_path: Path) -> Path:
     git(repo, "init", "--quiet")
     (repo / ".gitignore").write_text("results/\n.env\n")
     return repo
+
+
+@pytest.fixture
+def data(tmp_path: Path) -> DataRepo:
+    """A private-style data repo outside this one, seeded with a copy of the examples."""
+    root = tmp_path / "data"
+    shutil.copytree(EXAMPLES_DIR, root)
+    return DataRepo(root)
+
+
+def rewrite_yaml(path: Path, change: Callable[[Any], None]) -> None:
+    """Load a YAML file, let the test change it, and write it back."""
+    yaml = YAML(typ="safe")
+    document = yaml.load(path.read_text())
+    change(document)
+    with path.open("w") as handle:
+        yaml.dump(document, handle)

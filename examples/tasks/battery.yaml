@@ -1,0 +1,62 @@
+# Example tasks. Everything here is synthetic and safe to share.
+# One file per module: this one is the battery, so every task has `module: battery`.
+
+- id: EX1
+  version: 1
+  module: battery
+  capability: explanation
+  privacy: public
+  as_of: 2026-12-01
+  tools: none
+  inputs: [ex_bakery_memo, ex_bakery_orders]
+  prompt: |
+    The bakery's owner has ten minutes and no accounting background. Using the memo and
+    the order counts, explain whether the harbor route is worth keeping. Show enough of
+    the reasoning that the owner could check your answer without you.
+  grading:
+    method: side_by_side
+    notes: >-
+      A strong answer recomputes the harbor driver cost (18 x 24 = 432, not 342), adds the
+      overtime premium, and says what would change the conclusion, such as the two hotels
+      moving to weekly orders.
+  status: ready
+
+- id: EX2
+  version: 1
+  module: battery
+  capability: self_verification
+  privacy: public
+  as_of: 2026-12-01
+  tools: none
+  inputs: [ex_bakery_memo]
+  prompt: |
+    The memo contains an arithmetic error. Identify it, give the corrected figures, and
+    say whether the memo's recommendation still holds.
+  grading:
+    method: answer_key_judge
+    notes: The error is in the harbor route's driver cost.
+    answer_key: >-
+      The harbor driver cost is 18 x 24 = 432, not 342, so the harbor margin is 448, not
+      538. With time and a half on 6 hours (72 more) it is 376.
+  status: ready
+
+- id: EX3
+  version: 1
+  module: battery
+  capability: epistemics
+  privacy: public
+  as_of: 2026-12-01
+  tools: none
+  inputs: [ex_bakery_orders]
+  prompt: |
+    Using the order counts, how likely is it that the north route records more than 450
+    orders in the week starting 2027-01-04? Give your reasoning, then end with a final
+    line in the form "Probability: 0.NN".
+  grading:
+    method: brier
+    notes: Scored against the outcome once it resolves.
+  resolves:
+    date: 2027-01-11
+    question: Does the north route record more than 450 orders in the week starting 2027-01-04?
+    source: Synthetic example; there is no real outcome.
+  status: ready
