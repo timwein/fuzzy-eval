@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from collections import Counter
 from pathlib import Path
@@ -29,6 +30,17 @@ from fuzzy_eval.grading.page import build_grading
 from fuzzy_eval.io.data_repo import DataPathError, DataRepo, data_dir_from_env, open_data_repo
 from fuzzy_eval.io.results import find_run, run_dir
 from fuzzy_eval.io.snapshots import add_snapshot
+from fuzzy_eval.report.build import (
+    ALL,
+    Row,
+    build_report,
+    collect_graded,
+    interval_text,
+    number,
+    percent,
+    side_by_side_rows,
+    write_report,
+)
 from fuzzy_eval.runner.client import AnthropicClient, Client, ClientError
 from fuzzy_eval.runner.cost import Estimate, approximate_tokens, estimate
 from fuzzy_eval.runner.mock import MockClient
@@ -523,3 +535,99 @@ def grade_ingest(
         typer.echo(f"Not graded yet: {', '.join(missing)}")
     typer.echo(f"File: {result.path}")
     typer.echo(f"Next: fe score --run {result.key.run_id}")
+
+
+def print_comparison(rows: list[Row], overall: Row) -> None:
+    """One comparison's scores: a row per capability, then all of them together."""
+    out = console()
+    out.print(f"{overall.candidate.id} over {overall.baseline.id}")
+    table = Table(box=box.SIMPLE_HEAD)
+    table.add_column("Capability")
+    for column in ("Wins", "Losses", "Ties", "Win rate", "95% interval", "p"):
+        table.add_column(column, justify="right")
+    for row in [*rows, overall]:
+        table.add_row(
+            "All" if row.capability == ALL else row.capability,
+            str(row.wins),
+            str(row.losses),
+            str(row.ties),
+            percent(row.win_rate),
+            interval_text(row.interval),
+            number(row.p_value),
+        )
+    out.print(table)
+    if overall.n == 0:
+        out.print("No decided pair, so there is no win rate.")
+    elif overall.candidate_beats_baseline:
+        out.print(
+            f"{overall.candidate.id} beats {overall.baseline.id}: it won {overall.wins} of "
+            f"{count(overall.n, 'decided pair')}, p = {number(overall.p_value)} (below 0.05)."
+        )
+    else:
+        out.print(
+            f"No significant difference: {overall.candidate.id} won {overall.wins} of "
+            f"{count(overall.n, 'decided pair')}, p = {number(overall.p_value)} (not below 0.05)."
+        )
+
+
+@app.command("score")
+def score_run(run: RunOption = None) -> None:
+    """Score a run's graded side-by-side pairs: win rate, interval and significance."""
+    repo = writable_repo()
+    try:
+        summary, records = find_run(repo.results_dir, run)
+        graded = collect_graded(repo.results_dir, {summary.run_id})
+        loaded = load_data(repo)
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    typer.echo(f"Run {summary.run_id} ({summary.status})")
+    if summary.config.mock:
+        typer.echo("note: this run used the mock client; these are not real scores")
+    if not graded:
+        raise fail(
+            f"no grades are stored for run {summary.run_id}. Build a page with "
+            "`fe grade build`, grade it, then `fe grade ingest` the download."
+        )
+    typer.echo(
+        "Win rate = wins / (wins + losses), ties left out. Interval: Wilson, 95%. "
+        "p: one-sided exact binomial test against 50%."
+    )
+    by_capability, overall = side_by_side_rows(graded)
+    for total in overall:
+        same = (total.baseline.id, total.candidate.id)
+        rows = [row for row in by_capability if (row.baseline.id, row.candidate.id) == same]
+        print_comparison(rows, total)
+
+    methods = {task.key: task.grading.method.value for task in loaded.tasks}
+    others = Counter(
+        methods.get(key, "unknown")
+        for key in {(record.task_id, record.task_version) for record in records}
+    )
+    others.pop("side_by_side", None)
+    if others:
+        listed = ", ".join(f"{name} ({count(n, 'task')})" for name, n in sorted(others.items()))
+        typer.echo(f"Not scored by this command, graded another way: {listed}")
+
+
+@app.command("report")
+def report_month(
+    month: Annotated[
+        str | None, typer.Option("--month", help="YYYY-MM. Default: the current month (UTC).")
+    ] = None,
+) -> None:
+    """Write the month's report, Markdown and JSON, under the data repo's results/reports/."""
+    repo = writable_repo()
+    month = month or f"{dt.datetime.now(dt.UTC):%Y-%m}"
+    try:
+        report = build_report(repo.results_dir, month)
+        markdown_path, json_path = write_report(repo.results_dir, report)
+    except ConfigError as exc:
+        raise fail(str(exc)) from exc
+    typer.echo(
+        f"Report for {month}: {count(len(report.capabilities), 'capability row')}, "
+        f"{count(len(report.forecasts), 'forecast row')}, spend ${report.spend_usd:,.2f}"
+    )
+    for note in report.notes:
+        typer.echo(f"note: {note}")
+    typer.echo(f"Markdown: {markdown_path}")
+    typer.echo(f"JSON:     {json_path}")

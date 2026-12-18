@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import datetime as dt
+import json
 import shutil
 import socket
 import subprocess
@@ -14,6 +17,8 @@ from ruamel.yaml import YAML
 
 from fuzzy_eval.config import EXAMPLES_DIR
 from fuzzy_eval.io.data_repo import DataRepo
+from fuzzy_eval.schemas.forecasts import Forecast
+from fuzzy_eval.schemas.grades import GradingKey
 
 
 @pytest.fixture(autouse=True)
@@ -68,3 +73,59 @@ def rewrite_yaml(path: Path, change: Callable[[Any], None]) -> None:
     change(document)
     with path.open("w") as handle:
         yaml.dump(document, handle)
+
+
+def side_by_side_tasks(data: DataRepo, count: int) -> None:
+    """Replace the examples with `count` side-by-side tasks, each with its own prompt."""
+
+    def change(tasks: list) -> None:
+        template = tasks[0]
+        tasks.clear()
+        for number in range(1, count + 1):
+            task = copy.deepcopy(template)
+            task["id"] = f"T{number:02d}"
+            task["prompt"] = f"Question {number}: is the harbor route worth keeping?\n"
+            task["grading"]["notes"] = f"Notes for question {number}: recompute 18 x 24."
+            tasks.append(task)
+
+    rewrite_yaml(data.tasks_dir / "battery.yaml", change)
+
+
+def grades_file(path: Path, key: GradingKey, choices: dict[str, str], **extra) -> Path:
+    """What the page's Download button writes, for the given choice per pair."""
+    document = {
+        "grading_id": key.grading_id,
+        "created_at": "2026-12-18T12:00:00.000Z",
+        "grader": "tim",
+        "items": [
+            {
+                "pair_id": item.pair_id,
+                "task_id": item.task_id,
+                "choice": choices[item.pair_id],
+                "reason": f"because {item.pair_id}",
+                "seconds_spent": 42.5,
+            }
+            for item in key.items
+            if item.pair_id in choices
+        ],
+        **extra,
+    }
+    path.write_text(json.dumps(document))
+    return path
+
+
+def forecast(index: int, probability: float, outcome: int | None, **fields) -> Forecast:
+    values = {
+        "forecast_id": f"f-{index:03d}",
+        "created_at": dt.datetime(2026, 12, 1, tzinfo=dt.UTC),
+        "source": "chat",
+        "model_id": "claude-opus-5-5",
+        "question": f"Synthetic question {index}?",
+        "resolution_date": dt.date(2027, 1, 11),
+        "resolution_source": "synthetic",
+        "probability": probability,
+        "tools": "off",
+        "resolved_outcome": outcome,
+        **fields,
+    }
+    return Forecast(**values)

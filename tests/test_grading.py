@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import base64
-import copy
 import hashlib
 import json
 import re
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from conftest import rewrite_yaml
+from conftest import grades_file, rewrite_yaml, side_by_side_tasks
 from fuzzy_eval import cli
 from fuzzy_eval.cli import app
 from fuzzy_eval.config import load_defaults, load_models
@@ -24,7 +22,7 @@ from fuzzy_eval.io.results import ResultsError, find_run, read_json, read_run
 from fuzzy_eval.runner.client import ModelResponse
 from fuzzy_eval.runner.mock import MockClient
 from fuzzy_eval.runner.run import execute, plan_run
-from fuzzy_eval.schemas.grades import Grades, GradingKey
+from fuzzy_eval.schemas.grades import Grades
 from fuzzy_eval.schemas.runs import RunRecord, RunSummary
 from fuzzy_eval.validation import load_data
 
@@ -34,22 +32,6 @@ HAIKU = REGISTRY.models["haiku"]
 OPUS = REGISTRY.models["opus"]
 MODEL_WORDS = ("claude-haiku-5-5", "claude-opus-5-5", "haiku", "opus", "sonnet", "fable")
 SEED = 4041975
-
-
-def side_by_side_tasks(data: DataRepo, count: int) -> None:
-    """Replace the examples with `count` side-by-side tasks, each with its own prompt."""
-
-    def change(tasks: list) -> None:
-        template = tasks[0]
-        tasks.clear()
-        for number in range(1, count + 1):
-            task = copy.deepcopy(template)
-            task["id"] = f"T{number:02d}"
-            task["prompt"] = f"Question {number}: is the harbor route worth keeping?\n"
-            task["grading"]["notes"] = f"Notes for question {number}: recompute 18 x 24."
-            tasks.append(task)
-
-    rewrite_yaml(data.tasks_dir / "battery.yaml", change)
 
 
 def run_mock(data: DataRepo, client=None, mock: bool = True) -> tuple[RunSummary, list[RunRecord]]:
@@ -70,29 +52,6 @@ def embedded(page: str) -> dict:
     )
     assert block is not None
     return json.loads(block.group(1))
-
-
-def grades_file(path: Path, key: GradingKey, choices: dict[str, str], **extra) -> Path:
-    """What the page's Download button writes, for the given choice per pair."""
-    document = {
-        "grading_id": key.grading_id,
-        "created_at": "2026-12-18T12:00:00.000Z",
-        "grader": "tim",
-        "items": [
-            {
-                "pair_id": item.pair_id,
-                "task_id": item.task_id,
-                "choice": choices[item.pair_id],
-                "reason": f"because {item.pair_id}",
-                "seconds_spent": 42.5,
-            }
-            for item in key.items
-            if item.pair_id in choices
-        ],
-        **extra,
-    }
-    path.write_text(json.dumps(document))
-    return path
 
 
 @pytest.fixture
