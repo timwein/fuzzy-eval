@@ -529,9 +529,13 @@ def test_cli_run_with_nothing_ready_lists_why_and_exits_one(monkeypatch, data):
     assert "EX1 v1: status is needs_inputs" in result.output
     assert "nothing to run" in result.output
 
-    estimate_result = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku"])
+    estimate_result = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku,opus"])
     assert estimate_result.exit_code == 0
-    assert "0 tasks, 0 calls. Expected $0.00" in estimate_result.output
+    flat = " ".join(estimate_result.output.split())
+    assert "Skipped 3 tasks that cannot run yet" in flat
+    assert "Models: haiku = claude-haiku-5-5, opus = claude-opus-5-5" in flat
+    assert "0 tasks, 0 calls. Expected $0.00: no task in this suite is ready to run" in flat
+    assert "Cap $25.00 (max_run_usd)." in flat and "Worst" not in flat  # no empty table
 
 
 def test_cli_cost_estimate_offline_prices_the_examples(monkeypatch):

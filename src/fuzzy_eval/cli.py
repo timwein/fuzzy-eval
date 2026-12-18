@@ -292,6 +292,14 @@ def price(
 
 def print_estimate(plan: Plan, result: Estimate, defaults: Defaults) -> None:
     out = console()
+    models = "Models: " + ", ".join(f"{model.name} = {model.id}" for model in plan.models)
+    if not plan.calls:
+        out.print(models)
+        out.print(
+            f"0 tasks, 0 calls. Expected $0.00: no task in this suite is ready to run, so "
+            f"there is nothing to price yet. Cap ${defaults.max_run_usd:,.2f} (max_run_usd)."
+        )
+        return
     table = Table(box=box.SIMPLE_HEAD)
     table.add_column("Model")
     for column in ("Calls", "Input", "Cache write", "Cache read", "Output", "Expected", "Worst"):
@@ -308,14 +316,17 @@ def print_estimate(plan: Plan, result: Estimate, defaults: Defaults) -> None:
             f"${row.worst_case_usd:,.2f}",
         )
     out.print(table)
-    out.print("Models: " + ", ".join(f"{row.model.name} = {row.model.id}" for row in result.rows))
+    out.print(models)
     out.print(
         f"{len(plan.tasks)} tasks, {result.calls} calls. Expected ${result.cost_usd:,.2f}; "
         f"worst case ${result.worst_case_usd:,.2f}; cap ${defaults.max_run_usd:,.2f} "
         "(max_run_usd)."
     )
     counting = (
-        "counted by the API" if result.exact else "approximated at three characters per token"
+        "counted by the API"
+        if result.exact
+        else "approximated at three characters per token, which runs low for tables and "
+        "numbers; exact counts come from the API"
     )
     out.print(
         f"Token columns are totals. Input tokens are {counting}. Expected assumes "
