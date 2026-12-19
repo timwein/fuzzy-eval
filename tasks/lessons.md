@@ -57,3 +57,24 @@ Read these at the start of a session.
 14. **Commit each piece when its tests pass.** This change sat uncommitted through two
     designs, so splitting it into reviewable commits had to be done afterwards from the
     finished files. Commit the working step before starting the next one.
+15. **Lesson 8 covers every program's output, not only JSON Lines.** The push check read what
+    `git ls-remote` lists with `splitlines()` and `split()`. A branch name may hold U+2028, so
+    the rest of a name landed on a line of its own and was taken for a commit the remote
+    has. Before committing, search the change for `splitlines(` and a bare `.split()` on text
+    that a program or a person wrote, and split on the separator that program documents.
+16. **What a tool hands over already processed must not be processed again.** git gives the
+    pre-push hook the address with its rewriting rules applied. Handed back to
+    `git ls-remote`, the address was rewritten a second time and a mirror was asked instead
+    of the remote. When a value comes out of a tool, find which of the tool's own steps it
+    has been through, and feed it back in after that step.
+17. **Leave out only what the tool itself would leave out.** To skip a tag's signature, the
+    check skipped from the first `-----BEGIN` line of any kind, which hid ordinary text.
+    Every skip in a guard is a hole by design. Make it as narrow as the tool's own rule, here
+    git's: the last line that starts one of the four ways a signature begins.
+18. **"Nothing to check here" needs the same proof as "blocked".** The hooks stepped aside
+    when they found no harness, and git's wrong idea of the top of the working tree made that
+    true in a checkout that had one. Before a guard exits 0, it must show that it looked in
+    the right place.
+19. **Wait for the independent review before opening the pull request.** The second review
+    was still running when this one was opened, and its four findings became more commits on
+    an open pull request. Start the review when the code is done, and open after it reports.
