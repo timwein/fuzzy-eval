@@ -811,6 +811,63 @@ def test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap(monkeypatch, da
     assert "No model call was made" not in mocked.output and "9 of 9 calls made" in mocked.output
 
 
+def test_cli_real_run_whose_worst_case_is_exactly_the_cap_goes_ahead(monkeypatch, data):
+    """The refusal is for a worst case over the cap. One that only reaches it may start."""
+    arguments = ["run", "--models", "opus", "--n", "3"]
+    calls = plan(data, models=[OPUS], n=3).calls
+    worst = estimate(calls, approximate_tokens, DEFAULTS, REGISTRY, exact=True).worst_case_usd
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", lambda *args, **kwargs: MockClient())
+
+    monkeypatch.setattr(
+        cli, "load_defaults", lambda: DEFAULTS.model_copy(update={"max_run_usd": worst})
+    )
+    at_the_cap = CliRunner().invoke(app, arguments)
+    assert at_the_cap.exit_code == 0, at_the_cap.output
+    assert "No model call was made" not in at_the_cap.output
+    assert "9 of 9 calls made" in at_the_cap.output
+
+    just_under = DEFAULTS.model_copy(update={"max_run_usd": worst * (1 - 1e-9)})
+    monkeypatch.setattr(cli, "load_defaults", lambda: just_under)
+    over = CliRunner().invoke(app, arguments)
+    assert over.exit_code == 1
+    assert "No model call was made" in " ".join(over.output.split())
+
+
+def test_cli_real_run_is_held_to_the_token_count_the_api_gives(monkeypatch, data):
+    """A real run is priced from the API's count of its requests, not from their length."""
+
+    class CountsHigh(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def count_tokens(self, request: dict) -> int:
+            return 2_000_000
+
+        def send(self, request: dict) -> ModelResponse:
+            raise AssertionError("nothing may be sent when the worst case is over the cap")
+
+    arguments = ["run", "--models", "haiku", "--n", "1"]
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", CountsHigh)
+    monkeypatch.setattr(
+        cli, "load_defaults", lambda: DEFAULTS.model_copy(update={"max_run_usd": 1})
+    )
+    by_length = estimate(
+        plan(data, models=[HAIKU], n=1).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False
+    )
+    assert by_length.worst_case_usd < 1  # by its length alone, this plan would fit the cap
+
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert "is over max_run_usd ($1.00). No model call was made." in flat
+    assert not data.results_dir.exists()
+    # A mock run sends nothing to count, so it is priced by length and goes ahead.
+    mocked = CliRunner().invoke(app, [*arguments, "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+
+
 def test_cli_cost_estimate_says_when_a_run_would_be_refused(monkeypatch, data):
     monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
     forbid_real_client(monkeypatch)
@@ -832,6 +889,7 @@ def test_cli_real_run_under_the_cap_goes_ahead(monkeypatch, data):
     result = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
     assert result.exit_code == 0, result.output
     assert "[3/3] EX3 v1 claude-haiku-5-5 sample 0: end_turn" in result.output
+    assert "A failed call reports no usage" not in result.output
     (run,) = (data.results_dir / "runs").iterdir()
     assert read_run(data.results_dir, run.name)[0].config.mock is False
 
@@ -1093,3 +1151,7 @@ def test_cli_run_with_a_failed_call_exits_one(monkeypatch, data):
     assert result.exit_code == 1
     assert "completed. 3 of 3 calls made, 1 failed" in result.output
     assert "sample 0: error: MockError: simulated failure" in result.output
+    # The total then holds an estimate, and the output says so.
+    flat = " ".join(result.output.split())
+    assert "A failed call reports no usage, so each one is counted at the estimated input" in flat
+    assert "(usage_estimated in the records)" in flat
