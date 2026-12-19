@@ -18,3 +18,18 @@ Read these at the start of a session.
    changed let one commit go in with a failing test in another file (caught one step later,
    before anything was pushed, and folded back in). A change to shared behaviour can break a
    test anywhere. Before a pull request, check each commit on its own.
+5. **A guard reads everything it is given.** The commit-message check skipped text below a
+   scissors line because git "drops it". git drops it only with some settings. Never skip
+   input on the strength of what another tool will do later: read it all, and explain a
+   finding that may be a false alarm.
+6. **Check a name in every form people write it.** A term found only as typed is missed
+   inside an identifier, a slug or a possessive. When one place (file names) gets a looser
+   rule, ask whether every other place (file text, commit messages) needs it too.
+7. **One damaged record must not lock the tool.** A file that grows by appending can end in
+   half a line. Whatever reads it at start-up has to survive that, use the rest, and say
+   which line to delete.
+8. **Split JSON Lines at the line feed, never with `str.splitlines`.** U+2028, U+2029 and
+   U+0085 sit unescaped inside a JSON string, and `splitlines` breaks at each of them.
+9. **A test that stays green when the code is broken pins nothing.** After writing a test,
+   break the behaviour once and watch the test fail. An independent reviewer found seven
+   behaviours with a test that passed either way.

@@ -247,7 +247,8 @@ graded on 2026-12-18 against the test or command named beside it.
   `test_cli_checks_a_commit_message_file`.
 - [x] 1.9 Text below git's scissors line is ignored. Comment lines above it are checked. PASS:
   `test_text_below_the_scissors_line_is_left_to_the_file_check`. Only the line git writes (a
-  comment mark, then the scissors) cuts the message.
+  comment mark, then the scissors) cuts the message. *Superseded in part three (F9): git
+  keeps that text unless the commit was started with `-v`, so every line is now checked.*
 - [x] 1.10 With no data directory, the message check passes and says that nothing private was
   checked. PASS:
   `test_cli_message_check_without_a_data_directory_says_nothing_private_was_checked`.
@@ -366,12 +367,14 @@ produced none. The probe files were removed. Both hooks ran on every commit of t
 1. A `../` path is compared with every tail of the data directory's path, so `../<its name>`
    is a finding wherever it is written.
 2. In a commit message, comment lines are checked, and only git's own scissors line cuts it.
+   *Superseded in part three (F9): nothing cuts it.*
 3. The `commit-msg` hook does nothing unless the checkout's privacy module says it can check a
    message, because the hooks directory is shared with older checkouts.
 4. Stored grades by a compared model stop `fe score` and `fe report` with an error. They are
    not skipped quietly.
 5. The first real run with an output freezes a prompt. A results file that cannot be read
-   stops planning, with the file named, instead of being passed over.
+   stops planning, with the file named, instead of being passed over. *Superseded in part
+   three (F11): it stops a real run only, and the records that can be read are still used.*
 6. A failed call is estimated at three characters per token, at the input price, in mock runs
    too.
 7. `run.json` now also records the worst case the run was allowed on (`worst_case_usd`).
@@ -457,3 +460,177 @@ was refused today with the record unchanged, recorded with `--force`, and refuse
 **Not covered.** `fe forecast list` and the report do not flag an outcome that was recorded
 early. Timestamps in the record are in UTC and "today" is the local date, so near midnight the
 two can name different days.
+
+# Review fixes, part three: what an independent review found
+
+An independent reviewer read the first eleven commits of this branch and tried to break them.
+It found nothing that blocks a merge, five things worth fixing, seven smaller ones, and seven
+behaviours that no test held in place. Each one was first reproduced with a failing test, then
+fixed or written down as a limit. One more fault turned up on the way (F12).
+
+## Plan
+
+- [x] F8. Find a private term inside an identifier or a slug, in file contents and commit
+  messages as in file names.
+- [x] F9. Read every line of a commit message file, and say so when a finding is on a line
+  git may have written.
+- [x] F10. Do not let a possessive hide a term in a file name.
+- [x] F11. Keep planning when an earlier results file is damaged, and refuse a real run until
+  it is fixed. Read a run's records from the directory its summary is in.
+- [x] F12. Split results files at line feeds only.
+- [x] F13. Name the stored grades file that cannot be scored.
+- [x] F14. Pin the behaviours the tests did not hold.
+- [x] F15. Write down the limits that stay.
+
+## Rubric, graded
+
+Each line says what must be true, then how it was shown.
+
+**F8. A term is found by its words**
+
+- [x] 8.1 A denylisted term inside an identifier, a path or a slug in a file's text fails the
+  check, on the right line. PASS: `test_denylisted_term_inside_an_identifier_or_a_slug_fails`
+  (6 cases).
+- [x] 8.2 A private ID inside an identifier, or spelled with other separators, fails. PASS:
+  `test_private_id_inside_an_identifier_or_a_slug_fails` (6 cases).
+- [x] 8.3 Part of a longer word is still not a match, IDs keep their case, and an ID with no
+  letter in it is only looked for as written. PASS: `test_denylist_matches_whole_words_only`,
+  `test_private_ids_match_exact_tokens_only`,
+  `test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter`.
+- [x] 8.4 The same holds in a commit message. PASS:
+  `test_a_message_that_names_a_private_file_fails`.
+- [x] 8.5 A term with punctuation inside it is found by its words, and a term with no letter or
+  digit is still found as written. PASS: `test_a_term_with_punctuation_is_found_by_its_words`.
+- [x] 8.6 A finding is one line of output and shows the text as it was written. PASS:
+  `test_a_finding_is_reported_on_one_line_as_the_text_wrote_it`.
+- [x] 8.7 Nothing that matched before stopped matching. PASS: the earlier patterns are kept and
+  the new ones added beside them; every earlier privacy test passes unchanged, apart from two
+  inputs (`Quuxley_2`, `ZQ7_old`) that moved from "no match" to "match" on purpose.
+- [x] 8.8 This repository and its commit messages still pass with the real private terms. PASS:
+  `fe privacy-check`, 64 files, no findings; each of the 30 messages on this branch and on main
+  checked with `--message`, none flagged.
+
+**F9. The whole message file**
+
+- [x] 9.1 Text below a scissors line is checked, whatever mark starts the line and whoever
+  wrote it. PASS: `test_every_line_of_the_message_file_is_checked` (5 marks).
+- [x] 9.2 Comment lines are checked. PASS: the same test.
+- [x] 9.3 When a finding is on a comment line or below a scissors line, the output says that
+  git may drop such lines and how to commit without them. It says nothing of the kind for a
+  finding in the author's own words. PASS: `test_cli_says_when_a_finding_is_on_a_line_git_wrote`.
+
+**F10. Possessives**
+
+- [x] 10.1 A term followed by an apostrophe in a file name is found, in the whole-repo check
+  and in the staged check. PASS: `test_a_possessive_in_a_file_name_does_not_hide_the_term`
+  (5 cases, straight and curly apostrophes, a term and an ID).
+- [x] 10.2 A term listed with an apostrophe is found with it, without it, or with it written
+  as a hyphen. A term listed without one is found in a name that has one. PASS:
+  `test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter`.
+
+**F11. Damaged results**
+
+- [x] 11.1 A record cut off mid-write, even inside a character, is reported with its file and
+  line and with what to do about it. The records before it still freeze their prompts. PASS:
+  `test_a_record_cut_off_mid_write_is_reported_and_the_rest_still_count`.
+- [x] 11.2 Any other line that is not a record is reported by line, and several by their count.
+  A task whose records can still be read is still held to its prompt. PASS:
+  `test_damaged_records_are_reported_by_line_and_the_others_are_used`.
+- [x] 11.3 A damaged `run.json`, and records left without one, are reported, and their records
+  are not used. A directory with neither file is not a run. PASS:
+  `test_a_damaged_run_summary_is_reported_and_its_records_are_not_trusted`,
+  `test_records_left_without_their_run_summary_are_reported`.
+- [x] 11.4 A real run is refused while anything is listed, before any model call, and writes
+  nothing. A dry run, a mock run and an offline estimate go ahead and print the warning. With
+  the cut-off line deleted, the real run goes ahead. PASS:
+  `test_cli_refuses_a_real_run_while_earlier_results_cannot_be_read`.
+- [x] 11.5 A renamed run directory still freezes its prompts, and is named as it is on disk.
+  PASS: `test_a_renamed_run_directory_still_freezes_its_prompts`.
+- [x] 11.6 Reading the damaged run itself, for grading or scoring, still fails, with an error
+  that says why. PASS: the last lines of 11.1's test.
+
+**F12. Line feeds only**
+
+- [x] 12.1 A model output holding U+2028, U+2029 and U+0085 is written and read back whole, and
+  its run still freezes prompts. PASS: `test_an_output_with_unusual_line_breaks_is_read_back_whole`.
+  Before the fix the run could not be read at all.
+- [x] 12.2 A forecast question holding them is read back whole, and resolving another forecast
+  leaves its line as it was, byte for byte. PASS:
+  `test_a_question_with_unusual_line_breaks_is_kept_whole`.
+
+**F13. The grades file is named**
+
+- [x] 13.1 Stored grades that break a rule stop `fe score` with an error that gives the file,
+  for a grader that is a compared model and for any other fault. PASS:
+  `test_stored_grades_by_a_compared_model_are_not_scored`,
+  `test_cli_score_names_the_stored_grades_it_cannot_score`.
+
+**F14. Behaviours now pinned**
+
+- [x] 14.1 In a checkout without the harness neither hook runs the check. PASS:
+  `test_hooks_do_nothing_in_a_checkout_without_the_harness`: a stand-in `uv` that would fail
+  the commit is never called.
+- [x] 14.2 A missing `uv` blocks the commit, in both hooks. PASS:
+  `test_hooks_block_the_commit_when_uv_is_missing`.
+- [x] 14.3 A worst case that only reaches the cap may start; a hair over is refused. PASS:
+  `test_cli_real_run_whose_worst_case_is_exactly_the_cap_goes_ahead`.
+- [x] 14.4 A real run is priced from the API's count of its requests, not from their length.
+  PASS: `test_cli_real_run_is_held_to_the_token_count_the_api_gives`.
+- [x] 14.5 The note about failed calls is printed when a call failed and not otherwise. PASS:
+  `test_cli_run_with_a_failed_call_exits_one`, `test_cli_real_run_under_the_cap_goes_ahead`.
+
+**Across the change**
+
+- [x] Z.1 Each new behaviour fails a test when it is broken. PASS: 44 changes made to the
+  source one at a time, every one caught, every file restored.
+- [x] Z.2 `ruff check` and `ruff format --check` are clean, and 325 tests pass offline with none
+  skipped.
+- [x] Z.3 It works with real git, the real hook scripts and the real command, not only in unit
+  tests. PASS: in a throwaway clone with invented terms, ten commits were tried and each was
+  blocked or let through as expected: a slug in a message, a term inside an identifier, a
+  message file with a hand-written scissors line, an editor commit on a branch named after a
+  term, a possessive in a staged file name, a term inside a path in a staged file, and four
+  clean ones.
+- [x] Z.4 With the real data: `fe privacy-check` passes, `fe validate` reports no issues, and
+  an offline estimate prints no warning about unreadable results.
+
+## Review
+
+**Decisions made where the review left a choice.**
+
+1. Text is now matched the way file names already were, by one rule: a term's words in order,
+   whatever joins them. The price is that punctuation at either end of a term is not looked
+   for, so a term such as `C++` also matches the word `c`.
+2. The message check reads everything and fails closed. The price is that a commit made in the
+   editor is blocked when git's own comment lines hold a private term, for example on a branch
+   named after one. The output says to redo it with `-m`.
+3. Unreadable results stop a real run and nothing else. There is no flag to override that:
+   the fix is to repair the file.
+4. Records of a run whose summary cannot be read are not used, because nothing else says
+   whether that run was a mock.
+5. Stored grades at fault still stop scoring, as decided in part one. They are not left out
+   with a note: a report missing a grading would look complete.
+6. The line-break fault was fixed where files are read, not by escaping on write, so a file
+   written before the fix reads correctly too.
+
+**Which git commands run the hooks**, probed with git 2.50: `git commit`, with or without
+`--amend`, runs both. A merge commit runs `commit-msg` only. `git cherry-pick`, `git revert`,
+`git rebase`, `git am`, a fast-forward merge and `git commit --no-verify` run neither.
+
+**Not covered.**
+
+- Commits made by the commands that run no hook. A `pre-push` hook that re-reads the commits
+  about to be pushed would cover them. It is not built.
+- Where `FUZZY_EVAL_DATA` is not set in the environment git runs in, as in some editors and git
+  apps, the hooks check paths only and print a note. A hook that was installed with a data
+  directory could refuse instead. It is not built.
+- A term that is mostly punctuation matches too much (decision 1). A term of several words is
+  also matched across a directory boundary or the end of a sentence. Words run together
+  (`AcmeCorp`) are still not split.
+- A pull request's title and description are still read by hand.
+- The figure for a failed call is rough, and a report's spend includes it without a mark.
+- The worst case is a ceiling only with tools off.
+- A damaged `run.json` still stops `fe score`, `fe report` and `fe grade build`, with the file
+  named.
+- File names in decomposed Unicode were not tried on Linux.
+- No real model call has been made yet.
