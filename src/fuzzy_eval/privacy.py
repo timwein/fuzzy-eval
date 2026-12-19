@@ -429,11 +429,14 @@ def lines_git_wrote(text: str) -> set[int]:
 #: An object ID as git writes it in full: 40 hex digits, or 64 in a SHA-256 repository.
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _SUBMODULE, _DELETED = "160000", "000000"
-#: Header fields of a commit or a tag that hold hashes, a signature or a format, not names.
-_NO_NAMES = frozenset({"tree", "parent", "object", "type", "gpgsig", "gpgsig-sha256", "encoding"})
-#: The signature that ends a signed tag's message. Its letters are not words.
-_SIGNATURE = re.compile(
-    r"^-----BEGIN [A-Z0-9 ]+-----\n.*?^-----END [A-Z0-9 ]+-----\s*\Z", re.MULTILINE | re.DOTALL
+#: Header fields of a commit or a tag that hold hashes or a signature, not names.
+_NO_NAMES = frozenset({"tree", "parent", "object", "type", "gpgsig", "gpgsig-sha256"})
+#: How a line begins that starts a signature, as git knows them.
+_SIGNATURE_STARTS = (
+    "-----BEGIN PGP SIGNATURE-----",
+    "-----BEGIN PGP MESSAGE-----",
+    "-----BEGIN SIGNED MESSAGE-----",
+    "-----BEGIN SSH SIGNATURE-----",
 )
 #: What the remote is asked under, so that git connects to the address of the push itself.
 #: See `_remote_has`.
@@ -591,7 +594,7 @@ def _scan_object(terms: PrivateTerms, label: str, raw: str) -> list[Finding]:
     header, _, message = raw.partition("\n\n")
     fields = [field.partition(" ")[::2] for field in re.split(r"\n(?! )", header)]
     if any(key == "tag" for key, _ in fields):
-        message = _SIGNATURE.sub("", message)
+        message = _without_signature(message)
     found = terms.scan(f"{label} message", message)
     for key, value in fields:
         value = value.replace("\n ", "\n")  # a field of several lines, as it was before folding
@@ -602,6 +605,25 @@ def _scan_object(terms: PrivateTerms, label: str, raw: str) -> list[Finding]:
             in_field = terms.scan("", value)
             found += [Finding(f"{label} {what}", None, f.rule, f.detail) for f in in_field]
     return found
+
+
+def _without_signature(message: str) -> str:
+    """A tag's message with the lines of its signature left empty. Their letters are not words.
+
+    The signature is what git itself takes for one: the block that begins at the last line
+    starting the way a signature does. Lines before it are text, whatever they look like, and
+    so is anything after the block's last line.
+    """
+    lines = message.split("\n")
+    starts = [n for n, line in enumerate(lines) if line.startswith(_SIGNATURE_STARTS)]
+    if not starts:
+        return message
+    after = next(
+        (n + 1 for n in range(starts[-1], len(lines)) if lines[n].startswith("-----END ")),
+        len(lines),
+    )
+    lines[starts[-1] : after] = [""] * (after - starts[-1])
+    return "\n".join(lines)
 
 
 def _scan_commit(
@@ -627,12 +649,12 @@ def _changed_files(repo: Path, commit: str) -> list[tuple[str, str, str]]:
     What it only carries over belongs to a parent, which is read as a commit of its own unless
     the remote already has it.
     """
-    # Settings a repository can hold must not change the list: renames stay two names, and a
-    # submodule marked to be ignored is still listed.
+    # A setting the repository holds must not change the list: a submodule marked to be
+    # ignored is still listed. (No setting makes `git diff-tree` join two names as a rename.)
     listed = _git(
         repo,
         "diff-tree",
-        *("-r", "-z", "--root", "--no-renames", "--ignore-submodules=none", "--no-commit-id"),
+        *("-r", "-z", "--root", "--ignore-submodules=none", "--no-commit-id"),
         *("-c", commit),
     ).split(b"\0")
     files = []

@@ -886,31 +886,88 @@ def test_push_reads_the_name_inside_a_tag_and_a_tag_inside_a_tag(pushing, terms)
     assert pushed(pushing, terms, line) == (found, 1)
 
 
-def test_push_reads_a_signed_tag_that_a_merge_carries(pushing, terms):
-    """Merging a signed tag copies the tag, its name and its message, into the merge commit."""
-    head = git(pushing, "rev-parse", "HEAD").strip()
-    tree = git(pushing, "rev-parse", "HEAD^{tree}").strip()
-    who = "Test <test@example.invalid> 0 +0000"
-    raw = (
-        f"tree {tree}\nparent {head}\nauthor {who}\ncommitter {who}\n"
-        f"mergetag object {head}\n type commit\n tag quuxley-done\n tagger {who}\n \n"
-        f" Signed off for {TERM}\n"
-        # The letters of a signature are not words. `ZQ7` and `RX9` here are no finding.
-        " -----BEGIN SSH SIGNATURE-----\n ZQ7/RX9+\n -----END SSH SIGNATURE-----\n"
-        "\nMerge the side work\n"
-    )
-    made = subprocess.run(
-        ["git", "-C", str(pushing), "hash-object", "-t", "commit", "-w", "--stdin"],
+WHO = "Test <test@example.invalid> 0 +0000"
+
+
+def made_by_hand(repo: Path, more: str) -> str:
+    """Store a commit on top of HEAD with these header fields after the usual ones."""
+    head = git(repo, "rev-parse", "HEAD").strip()
+    tree = git(repo, "rev-parse", "HEAD^{tree}").strip()
+    raw = f"tree {tree}\nparent {head}\nauthor {WHO}\ncommitter {WHO}\n{more}\nWork\n"
+    return subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
         input=raw,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.strip()
+
+
+def test_push_reads_a_signed_tag_that_a_merge_carries(pushing, terms):
+    """Merging a signed tag copies the tag, its name and its message, into the merge commit."""
+    head = git(pushing, "rev-parse", "HEAD").strip()
+    made = made_by_hand(
+        pushing,
+        f"mergetag object {head}\n type commit\n tag quuxley-done\n tagger {WHO}\n \n"
+        f" Signed off for {TERM}\n"
+        # The letters of a signature are not words. `ZQ7` and `RX9` here are no finding.
+        " -----BEGIN SSH SIGNATURE-----\n ZQ7/RX9+\n -----END SSH SIGNATURE-----\n",
+    )
     found = [
         (f"{made[:7]} commit merged tag message", 1, "denylist"),
         (f"{made[:7]} commit merged tag name inside the tag", None, "denylist"),
     ]
     assert pushed(pushing, terms, f"HEAD {made} refs/heads/topic {ZERO}\n") == (found, 1)
+
+
+def test_push_reads_every_header_field_but_a_hash_or_a_signature(pushing, terms):
+    signature = "-----BEGIN PGP SIGNATURE-----\n \n ZQ7/RX9+\n -----END PGP SIGNATURE-----\n"
+    signed = f"gpgsig {signature}gpgsig-sha256 {signature}"
+    made = made_by_hand(pushing, f"encoding quuxley-8\n{signed}")
+    found = [(f"{made[:7]} commit encoding", None, "denylist")]
+    assert pushed(pushing, terms, f"HEAD {made} refs/heads/topic {ZERO}\n") == (found, 1)
+
+
+def test_push_leaves_out_of_a_tag_only_the_signature_git_would_find(pushing, terms):
+    """That is the last block that starts the way a signature does. A line that only looks
+    like the start of one hides nothing, and neither does text signed inside the message."""
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    # The four ways git knows a signature to begin. `ZQ7` and `RX9` inside one are no finding.
+    kinds = ("PGP SIGNATURE", "PGP MESSAGE", "SIGNED MESSAGE", "SSH SIGNATURE")
+    signatures = [f"-----BEGIN {kind}-----\n\nZQ7/RX9+\n-----END {kind}-----\n" for kind in kinds]
+    signature = signatures[0]
+    messages = {
+        "boxed": f"Cut\n\n-----BEGIN NOTES-----\nFor {TERM}.\n-----END NOTES-----\n",
+        **{f"signed-{n}": f"Cut\n\nMore.\nFor {TERM}.\n{s}" for n, s in enumerate(signatures)},
+        "signed-inside": (
+            f"Cut\n\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\nFor {TERM}.\n{signature}"
+        ),
+        "signed-then-more": f"Cut\n\n{signature}More.\nFor {TERM}.\n",
+        # A signature is quoted in the message, which is then signed.
+        "signed-twice": (
+            f"Cut\n\n-----BEGIN PGP SIGNATURE-----\nFor {TERM}.\n-----END PGP SIGNATURE-----\n"
+            f"{signature}"
+        ),
+        "cut-short": f"Cut\n\nFor {TERM}.\n-----BEGIN PGP SIGNATURE-----\n\nZQ7/RX9+\n",
+    }
+    lines = {"boxed": 4, "signed-inside": 5, "signed-then-more": 8, "cut-short": 3}
+    lines |= {name: 4 for name in messages if name not in lines}
+    for name, message in messages.items():
+        git(pushing, "tag", "-a", name, "--cleanup=verbatim", "-m", message)
+        line = sending(pushing, to=f"refs/tags/{name}", what=f"refs/tags/{name}")
+        found = [(f"tag {name} message", lines[name], "denylist")]
+        assert pushed(pushing, terms, line) == (found, 1), name
+
+
+def test_push_reads_all_of_a_commit_message_and_where_a_link_points(pushing, terms):
+    """A commit's signature is a header field. Nothing in its message is one."""
+    message = (
+        f"Add a link\n\n-----BEGIN PGP SIGNATURE-----\nFor {TERM}.\n-----END PGP SIGNATURE-----"
+    )
+    (pushing / "latest").symlink_to("notes/zorblatt-industries/plan.md")
+    made = save(pushing, message, {})
+    found = [(f"{made} commit message", 4, "denylist"), (f"{made}:latest", 1, "denylist")]
+    assert pushed(pushing, terms, sending(pushing)) == (found, 1)
 
 
 def test_push_reads_a_commit_that_deletes_a_file_and_a_file_that_is_not_text(pushing, terms):
