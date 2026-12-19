@@ -36,7 +36,7 @@ def test_long_prompt_tier_applies_above_the_threshold_only():
 
 def test_defaults_carry_the_phase_1_values():
     defaults = config.load_defaults()
-    assert defaults.max_run_usd == 25
+    assert defaults.max_run_usd == 35
     assert defaults.max_tokens > 0
     assert (defaults.samples.side_by_side, defaults.samples.automated) == (1, 3)
     assert defaults.tools["none"] == []

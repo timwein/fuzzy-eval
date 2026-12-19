@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Annotated, Literal
@@ -86,6 +87,23 @@ def fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
+def pre_push_input() -> str:
+    """What git gives a pre-push hook on standard input: a line for each branch or tag."""
+    if sys.stdin.isatty():
+        # Typed by hand, the command would wait for lines that never come.
+        raise fail(
+            "--push reads what git gives a pre-push hook on standard input; it is run by that hook",
+            code=2,
+        )
+    # A name git allows need not be text in any encoding.
+    return sys.stdin.buffer.read().decode("utf-8", errors="replace")
+
+
+def shown(text: str) -> str:
+    """Text as it can be printed. A file name need not be text in any encoding either."""
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
 def count(number: int, noun: str) -> str:
     """'1 pair', '3 pairs'."""
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
@@ -148,16 +166,37 @@ def privacy_check(
             help="Check a commit message file instead of the files, as the commit-msg hook does.",
         ),
     ] = None,
+    push: Annotated[
+        str | None,
+        typer.Option(
+            "--push",
+            metavar="REMOTE",
+            help="Check every commit a push to this remote (its address or its name) would "
+            "send, as the pre-push hook does. What git gives that hook is read from standard "
+            "input.",
+        ),
+    ] = None,
+    require_data: Annotated[
+        bool,
+        typer.Option(
+            "--require-data",
+            help=f"Fail when {DATA_ENV} is not set, instead of checking paths only. "
+            "The hooks ask for this.",
+        ),
+    ] = False,
     install_hook: Annotated[
         bool,
         typer.Option(
-            "--install-hook", help="Install the check as the pre-commit and commit-msg hooks."
+            "--install-hook",
+            help="Install the check as the pre-commit, commit-msg and pre-push hooks.",
         ),
     ] = False,
 ) -> None:
-    """Fail if this repo, or a commit message, holds private paths, IDs or denylisted terms."""
-    if staged and message is not None:
-        raise fail("--staged and --message check different things; give one of them", code=2)
+    """Fail if this repo, a commit message or a push holds private paths, IDs or terms."""
+    if sum((staged, message is not None, push is not None)) > 1:
+        raise fail(
+            "--staged, --message and --push check different things; give one of them", code=2
+        )
     try:
         if install_hook:
             for hook in privacy.install_hooks(REPO_ROOT):
@@ -167,8 +206,15 @@ def privacy_check(
             data_dir = data_dir_from_env()
         except DataPathError as exc:
             raise fail(str(exc)) from exc
+        if data_dir is None and require_data:
+            raise fail(
+                f"{DATA_ENV} is not set here, so private names and IDs could not be looked "
+                "for. Nothing was checked. Set it in the environment that runs git (an editor "
+                "or a git app has its own), then try again.",
+                code=2,
+            )
         terms = privacy.PrivateTerms.load(data_dir)
-        git_wrote: set[int] = set()
+        advice: list[str] = []
         if message is not None:
             try:
                 text = message.read_text(encoding="utf-8", errors="replace")
@@ -176,7 +222,17 @@ def privacy_check(
                 raise fail(f"cannot read the commit message at {message}: {exc}", code=2) from exc
             findings = privacy.scan_message(text, terms)
             git_wrote = privacy.lines_git_wrote(text)
+            if any(finding.line in git_wrote for finding in findings):
+                advice.append(privacy.GIT_WROTE_ADVICE)
             scope = "the commit message"
+        elif push is not None:
+            sent = privacy.check_push(REPO_ROOT, terms, push, pre_push_input())
+            findings = sent.findings
+            if findings:
+                advice.append(privacy.PUSH_ADVICE)
+                if sent.not_fetched:
+                    advice.append(privacy.NOT_FETCHED_ADVICE)
+            scope = f"{count(sent.commits, 'commit')} to push"
         else:
             findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
             scope = count(checked, "staged file" if staged else "file")
@@ -184,9 +240,9 @@ def privacy_check(
         raise fail(str(exc), code=2) from exc
 
     for finding in findings:
-        typer.echo(str(finding))
-    if any(finding.line in git_wrote for finding in findings):
-        typer.echo(f"note: {privacy.GIT_WROTE_ADVICE}")
+        typer.echo(shown(str(finding)))
+    for note in advice:
+        typer.echo(f"note: {note}")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:
