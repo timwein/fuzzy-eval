@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -69,10 +70,47 @@ def test_denylist_ignores_case_and_spacing(git_repo, terms, text):
     assert rules(git_repo, terms) == [("a.txt", "denylist")]
 
 
-@pytest.mark.parametrize("text", ["Quuxleys", "preQuuxley", "Zorblatt", "Quuxley_2"])
+@pytest.mark.parametrize("text", ["Quuxleys", "preQuuxley", "Zorblatt", "Quuxley2"])
 def test_denylist_matches_whole_words_only(git_repo, terms, text):
     (git_repo / "a.txt").write_text(text)
     assert rules(git_repo, terms) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open('quuxley_notes.md')",
+        "QUUXLEY_API_URL = None",
+        "zorblatt_industries = 1",
+        "See zorblatt-industries.md.",
+        "import zorblatt.industries",
+        "Quuxley_2",
+    ],
+)
+def test_denylisted_term_inside_an_identifier_or_a_slug_fails(git_repo, terms, text):
+    """A name is the same name when its words are joined by underscores, hyphens or dots."""
+    (git_repo / "a.py").write_text(f"first line\n{text}\n")
+    findings, _ = privacy.check_repo(git_repo, terms)
+    assert [(f.path, f.line, f.rule) for f in findings] == [("a.py", 2, "denylist")]
+
+
+def test_a_finding_is_reported_on_one_line_as_the_text_wrote_it(terms):
+    text = "See zorblatt-industries.md\nand Zorblatt\n  Industries, and ZQ7_old.\n"
+    assert sorted((f.line, f.rule, f.detail) for f in terms.scan("notes.md", text)) == [
+        (1, "denylist", "zorblatt-industries"),
+        (2, "denylist", "Zorblatt Industries"),
+        (3, "private-id", "ZQ7"),
+    ]
+
+
+def test_a_term_with_punctuation_is_found_by_its_words():
+    terms = privacy.PrivateTerms(denylist=["Smith-Jones Partners", "Yahoo!", "!!"])
+    for text in ("Smith-Jones Partners", "smith jones partners", "SMITH_JONES_PARTNERS", "yahoo"):
+        assert [f.rule for f in terms.scan("a.txt", text)] == ["denylist"], text
+    assert [f.rule for f in terms.scan_name("smith-jones-partners.md")] == ["denylist"]
+    assert terms.scan("a.txt", "Smith and Jones, partners") == []
+    # A term with no letter or digit in it is still looked for as written.
+    assert [f.detail for f in terms.scan("a.txt", "Really !! now")] == ["!!"]
 
 
 def test_path_under_the_data_directory_fails(git_repo, terms, data_dir):
@@ -132,10 +170,18 @@ def test_private_task_and_input_ids_fail(git_repo, terms, private_id):
     assert rules(git_repo, terms) == [("test_x.py", "private-id")]
 
 
-@pytest.mark.parametrize("text", ["zq7", "ZQ70", "AZQ7", "ZQ7_old", "zeta_memo_v30"])
+@pytest.mark.parametrize("text", ["zq7", "ZQ70", "AZQ7", "ZQ7old", "zeta_memo_v30"])
 def test_private_ids_match_exact_tokens_only(git_repo, terms, text):
     (git_repo / "a.txt").write_text(text)
     assert rules(git_repo, terms) == []
+
+
+@pytest.mark.parametrize(
+    "text", ["ZQ7_output", "test_ZQ7", "ZQ7_old", "zeta-memo-v3.md", "zeta.memo.v3", "RX9-RX9"]
+)
+def test_private_id_inside_an_identifier_or_a_slug_fails(git_repo, terms, text):
+    (git_repo / "a.txt").write_text(text)
+    assert rules(git_repo, terms) == [("a.txt", "private-id")]
 
 
 def test_ids_too_short_to_be_a_signal_are_not_used():
@@ -208,10 +254,35 @@ def test_staged_mode_checks_file_names_too(git_repo, terms):
     assert rules(git_repo, terms, staged=True) == [("quuxley-plan.md", "denylist")]
 
 
+@pytest.mark.parametrize(
+    ("name", "rule"),
+    [
+        ("Quuxley's proposal.pdf", "denylist"),
+        ("quuxley's-plan.md", "denylist"),
+        ("docs/Quuxley\u2019s notes.md", "denylist"),
+        ("Zorblatt Industries' terms.md", "denylist"),
+        ("ZQ7's output.pdf", "private-id"),
+    ],
+)
+def test_a_possessive_in_a_file_name_does_not_hide_the_term(git_repo, terms, name, rule):
+    named(git_repo, name)
+    assert rules(git_repo, terms) == [(name, rule)]
+    git(git_repo, "add", "-A")
+    assert rules(git_repo, terms, staged=True) == [(name, rule)]
+
+
 def test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter():
     terms = privacy.PrivateTerms(ids=["2026_10"], denylist=["Barlow's Yard"])
     assert [f.rule for f in terms.scan_name("docs/barlows-yard.md")] == ["denylist"]
     assert [f.rule for f in terms.scan_name("docs/Barlow's Yard.md")] == ["denylist"]
+    # The apostrophe may also have been written as a hyphen or an underscore.
+    assert [f.rule for f in terms.scan_name("docs/barlow-s-yard.md")] == ["denylist"]
+    assert [f.rule for f in terms.scan_name("docs/Barlow's Yard's lease.md")] == ["denylist"]
+    assert terms.scan_name("docs/barlow-yard.md") == []
+    # A name may carry an apostrophe the term was listed without.
+    listed_plain = privacy.PrivateTerms(denylist=["OBrien"])
+    assert [f.rule for f in listed_plain.scan_name("notes/O'Brien.md")] == ["denylist"]
+    assert [f.rule for f in listed_plain.scan_name("notes/O\u2019Brien call.md")] == ["denylist"]
     # A date-like ID would match every dated file name, so names are not checked against it.
     assert terms.scan_name("notes/2026-10-19-standup.md") == []
     assert [f.rule for f in terms.scan("a.txt", "see 2026_10")] == ["private-id"]
@@ -286,11 +357,14 @@ def test_hooks_install_and_one_that_is_not_ours_is_left_alone(git_repo):
     assert privacy.HOOK_MARKER in commit_msg.read_text()  # the hook that could go in, did
 
 
-def test_hooks_do_nothing_in_a_checkout_without_the_harness(git_repo):
+def test_hooks_do_nothing_in_a_checkout_without_the_harness(git_repo, tmp_path):
     privacy.install_hooks(git_repo)
+    env, calls, _ = fake_uv(tmp_path)
     (git_repo / "notes.md").write_text(TERM)
     git(git_repo, "add", "-A")
-    git(git_repo, "commit", "--quiet", "-m", f"no harness here, so {TERM} gets past both hooks")
+    # The check would fail if either hook ran it. Neither may: there is no harness to run.
+    assert commit(git_repo, env, UV_STAGED_EXIT="1", UV_MESSAGE_EXIT="1") == 0
+    assert not calls.exists()
     assert git(git_repo, "log", "--oneline").count("\n") == 1
 
 
@@ -343,6 +417,29 @@ def harness_stand_in(repo: Path, text: str) -> None:
 STAGED_CALL = ["run", "--quiet", "fe", "privacy-check", "--staged"]
 
 
+def test_hooks_block_the_commit_when_uv_is_missing(git_repo, tmp_path):
+    """A check that cannot run must not pass for a hook that has a harness to run."""
+    hooks = privacy.install_hooks(git_repo)
+    harness_stand_in(git_repo, f'MARKER = "{privacy.MESSAGE_CHECK_MARKER}"\n')
+    # A PATH that holds what the hooks need and nothing else, so `uv` is not on it.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("git", "grep"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    message = tmp_path / "message"
+    message.write_text("a message to check\n")
+    for hook in hooks:
+        result = subprocess.run(
+            ["/bin/sh", str(hook), str(message)],
+            cwd=git_repo,
+            env={**os.environ, "PATH": str(tools)},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1, (hook.name, result.stderr)
+        assert "uv was not found, so the check could not run. Commit blocked." in result.stderr
+
+
 def test_pre_commit_hook_blocks_the_commit_when_the_check_fails(git_repo, tmp_path):
     """With the harness present, the hook's exit status is the check's exit status."""
     privacy.install_hooks(git_repo)
@@ -381,24 +478,56 @@ def test_commit_message_is_checked_and_the_line_is_named(terms, data_dir):
     assert privacy.scan_message("Tidy the loader\n\nNo behaviour change.\n", terms) == []
 
 
-def test_text_below_the_scissors_line_is_left_to_the_file_check(terms):
-    text = (
-        "Tidy the loader\n"
-        "# On branch quuxley-work\n"
-        f"# {privacy.SCISSORS}\n"
-        "# Do not modify or remove the line above.\n"
-        "diff --git a/notes.md b/notes.md\n"
-        f"+We met {TERM} last week.\n"
-    )
-    findings = privacy.scan_message(text, terms)
-    # The comment line is checked, because git keeps comment lines with some settings.
-    assert [(f.line, f.rule, f.detail) for f in findings] == [(2, "denylist", "quuxley")]
+GIT_WROTE = (
+    "Tidy the loader\n"
+    "# On branch quuxley-work\n"
+    f"# {privacy.SCISSORS}\n"
+    "# Do not modify or remove the line above.\n"
+    "diff --git a/notes.md b/notes.md\n"
+    f"-We met {TERM} last week.\n"
+)
 
-    # Only the line git itself writes cuts the message: a comment mark, then the scissors.
-    quoted = f"The editor shows a line like {privacy.SCISSORS}\nFor {TERM}.\n"
-    assert [f.line for f in privacy.scan_message(quoted, terms)] == [2]
-    bare = f"Tidy the loader\n{privacy.SCISSORS}\nFor {TERM}.\n"
-    assert [f.line for f in privacy.scan_message(bare, terms)] == [3]
+
+def test_every_line_of_the_message_file_is_checked(terms):
+    """Comment lines and the diff `git commit -v` adds are dropped only with some settings.
+
+    The hook cannot see which settings are in force, so nothing is skipped. A removed line,
+    like the one here, is in no staged file either: this is the only place it is seen.
+    """
+    findings = privacy.scan_message(GIT_WROTE, terms)
+    assert sorted((f.line, f.rule) for f in findings) == [(2, "denylist"), (6, "denylist")]
+    assert privacy.lines_git_wrote(GIT_WROTE) == {2, 3, 4, 5, 6}
+
+    # A scissors line typed into the message hides nothing below it.
+    for mark in ("#", ";", "x", ">", ""):
+        typed = f"Tidy the loader\n{mark} {privacy.SCISSORS}".strip() + f"\nFor {TERM}.\n"
+        assert [f.line for f in privacy.scan_message(typed, terms)] == [3], mark
+    assert privacy.lines_git_wrote("Tidy the loader\n\nNo comments here.\n") == set()
+
+
+def test_a_message_that_names_a_private_file_fails(terms):
+    findings = privacy.scan_message("Remove zorblatt-industries.md and zeta-memo-v3.md\n", terms)
+    assert sorted(f.rule for f in findings) == ["denylist", "private-id"]
+    renamed = privacy.scan_message("Tidy\n\nRename quuxley_notes.md to notes.md\n", terms)
+    assert [(f.line, f.rule) for f in renamed] == [(3, "denylist")]
+    assert privacy.scan_message("Remove the notes file and the memo\n", terms) == []
+
+
+def test_cli_says_when_a_finding_is_on_a_line_git_wrote(monkeypatch, tmp_path, data_dir):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
+    message = tmp_path / "COMMIT_EDITMSG"
+    message.write_text(GIT_WROTE)
+    result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert "commit message:2: denylist" in flat and "commit message:6: denylist" in flat
+    assert "on lines that git wrote" in flat and "`git commit -m`" in flat
+
+    # A finding in the author's own words needs no such advice.
+    message.write_text(f"Tidy the loader\n\nFor {TERM}.\n# On branch main\n")
+    result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
+    assert result.exit_code == 1
+    assert "on lines that git wrote" not in " ".join(result.output.split())
 
 
 def test_cli_checks_a_commit_message_file(monkeypatch, tmp_path, data_dir):

@@ -24,6 +24,6 @@ uv run fe grade build --run <run_id> --compare haiku opus
 
 The harness reads both variables from the shell environment; it does not read a `.env` file.
 
-`fe privacy-check --install-hook` installs two git hooks. One checks the files you are about to commit and the other checks the commit message, for anything from your private data repo. Run it again after pulling a change to the hooks. Pull request titles and descriptions are not checked by either; read those yourself.
+`fe privacy-check --install-hook` installs two git hooks. One checks the files you are about to commit and the other checks the commit message, for anything from your private data repo. Run it again after pulling a change to the hooks. Pull request titles and descriptions are not checked by either; read those yourself. Neither are commits made by `git cherry-pick`, `git revert`, `git rebase` or `git am`, or with `--no-verify`. The hooks read `FUZZY_EVAL_DATA` from the environment git runs in: where it is not set, as in some editors and git apps, they check paths only and print a note.
 
 See `SPEC.md` for the design and `examples/` for task formats.

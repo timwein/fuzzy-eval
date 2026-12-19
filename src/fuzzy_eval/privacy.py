@@ -17,6 +17,14 @@ HOOK_MARKER = "fuzzy-eval privacy guard"
 #: by every working tree, and one whose harness predates the message check cannot run it.
 MESSAGE_CHECK_MARKER = "privacy guard: commit messages are checked"
 
+#: Said when a finding sits on a line of the message file that git wrote, not the author.
+GIT_WROTE_ADVICE = (
+    "Some of these are on lines that git wrote into the message file: comment lines, or the "
+    "diff that `git commit -v` shows. git may drop those lines from the commit, but the check "
+    "cannot tell, so it reads them all. To commit without them, give the message with "
+    "`git commit -m` or `git commit -F <file>`, and leave out `-v`."
+)
+
 PRE_COMMIT_HOOK = f"""#!/bin/sh
 # {HOOK_MARKER}. Installed by `fe privacy-check --install-hook`.
 # It blocks a commit whose staged changes contain private data (SPEC section 3).
@@ -64,6 +72,9 @@ HOOKS = {
 #: git puts a copy of the diff below this line when asked to show it in the message editor.
 SCISSORS = "------------------------ >8 ------------------------"
 
+#: Marks that stand for an apostrophe. A possessive must not hide the name it is added to.
+APOSTROPHES = "'\u2019\u2018\u02bc"
+
 
 class PrivacyError(ConfigError):
     """The privacy check itself could not run."""
@@ -87,13 +98,30 @@ def _alternation(terms: Iterable[str]) -> str:
     return "|".join(r"\s+".join(re.escape(word) for word in term.split()) for term in ordered)
 
 
-def _words(text: str) -> str:
-    """Text as plain words: apostrophes dropped, every other run of punctuation made a space.
+def _loose(term: str) -> str:
+    """A pattern for the term's words in order, whatever joins them. Empty if it has no words.
 
-    A file name joins its words with hyphens, underscores and dots, so `acme-corp_notes.md`
-    and "Acme Corp" only meet once both are written this way.
+    A word is a run of letters and digits. `Acme Corp` is then found in `acme-corp_notes.md`
+    and `ACME_CORP_URL`, and `zeta_memo_v3` in `zeta-memo-v3.md`. An apostrophe in the term
+    may be left out or written as any punctuation: `Barlow's` covers `barlows` and `barlow-s`.
     """
-    return re.sub(r"[\W_]+", " ", re.sub(r"['’]", "", text)).strip()
+    pieces = re.split(r"([\W_]+)", term)  # words at the even places, what joins them between
+    pattern = ""
+    for word, joint in zip(pieces[::2], ["", *pieces[1::2]], strict=True):
+        if not word:
+            continue  # punctuation at either end of the term is not looked for
+        if pattern:
+            pattern += r"[\W_]*" if joint.strip(APOSTROPHES) == "" else r"[\W_]+"
+        pattern += re.escape(word)
+    return pattern
+
+
+def _loose_alternation(terms: Iterable[str]) -> str:
+    # Longest first, so a term that contains another is reported whole.
+    patterns = {pattern for pattern in map(_loose, terms) if pattern}
+    body = "|".join(sorted(patterns, key=lambda pattern: (-len(pattern), pattern)))
+    # Whole words: a letter or digit on either side means a different word.
+    return rf"(?<![^\W_])(?:{body})(?![^\W_])" if body else ""
 
 
 class PrivateTerms:
@@ -109,10 +137,10 @@ class PrivateTerms:
         # A one-character or all-digit ID would match far too much to be a useful signal.
         self.ids = frozenset(i for i in ids if len(i) >= 2 and not i.isdigit())
         self.denylist = tuple(dict.fromkeys(term.strip() for term in denylist if term.strip()))
-        #: Applied to text: a file's contents or a commit message.
+        #: Terms as written. Applied to text: a file's contents or a commit message.
         self._patterns: list[tuple[str, re.Pattern[str]]] = []
-        #: Applied to a file's path once it is written as plain words.
-        self._name_patterns: list[tuple[str, re.Pattern[str]]] = []
+        #: Terms by their words, whatever joins them. Applied to text and to file names.
+        self._loose_patterns: list[tuple[str, re.Pattern[str]]] = []
         if self.data_paths:
             # The directory itself or anything below it, but not a sibling with a longer name
             # (`<dir>-old`, `<dir>.bak`). A full stop that ends a sentence is not part of a name.
@@ -136,21 +164,18 @@ class PrivateTerms:
             self._patterns.append(
                 ("private-id", re.compile(rf"(?<![A-Za-z0-9_])(?:{body})(?![A-Za-z0-9_])"))
             )
-            # In a file name `zeta_memo_v3` may be spelled `zeta-memo-v3`. A name with no
-            # letter in it, such as a date, is left out: it would match far too much.
-            named = {words for words in map(_words, self.ids) if re.search(r"[^\W\d_]", words)}
-            if named:
-                body = _alternation(named)
-                self._name_patterns.append(("private-id", re.compile(rf"(?<!\w)(?:{body})(?!\w)")))
+            # `zeta_memo_v3` may also be spelled `zeta-memo-v3`, or sit inside `zeta_memo_v3_old`.
+            # An ID with no letter in it, such as a date, is only looked for as written:
+            # by its words it would match far too much.
+            loose = _loose_alternation(i for i in self.ids if re.search(r"[^\W\d_]", i))
+            if loose:
+                self._loose_patterns.append(("private-id", re.compile(loose)))
         if self.denylist:
             body = _alternation(self.denylist)
             self._patterns.append(("denylist", re.compile(rf"(?<!\w)(?:{body})(?!\w)", re.I)))
-            named = {words for words in map(_words, self.denylist) if words}
-            if named:
-                body = _alternation(named)
-                self._name_patterns.append(
-                    ("denylist", re.compile(rf"(?<!\w)(?:{body})(?!\w)", re.I))
-                )
+            loose = _loose_alternation(self.denylist)
+            if loose:
+                self._loose_patterns.append(("denylist", re.compile(loose, re.I)))
 
     @classmethod
     def load(cls, data_dir: Path | None) -> PrivateTerms:
@@ -170,21 +195,35 @@ class PrivateTerms:
         return not self._patterns
 
     def scan(self, path: str, text: str) -> list[Finding]:
+        """Private data in text.
+
+        A term is found as written and by its words, so also inside a longer name such as
+        `acme_corp_notes` or `ACME-CORP.md`.
+        """
         found: dict[Finding, None] = {}
-        for rule, pattern in self._patterns:
+        for rule, pattern in (*self._patterns, *self._loose_patterns):
             for match in pattern.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
-                found[Finding(path, line, rule, match.group(0))] = None
+                # On one line, however the words were joined: a match may span a line break.
+                found[Finding(path, line, rule, " ".join(match.group(0).split()))] = None
         return list(found)
 
     def scan_name(self, path: str) -> list[Finding]:
         """Private IDs and denylisted terms in a file's own path, which is as public as its text."""
-        words = _words(path)
-        found: dict[Finding, None] = {}
-        for rule, pattern in self._name_patterns:
-            for match in pattern.finditer(words):
-                found[Finding(path, None, rule, f"{match.group(0)} (in the file name)")] = None
-        return list(found)
+        found: dict[tuple[str, str], Finding] = {}
+        # The path as written, then with its apostrophes dropped: `O'Brien.md` names "OBrien".
+        for written in (path, _drop_apostrophes(path)):
+            for rule, pattern in self._loose_patterns:
+                for match in pattern.finditer(written):
+                    detail = f"{match.group(0)} (in the file name)"
+                    found.setdefault(
+                        (rule, _drop_apostrophes(match.group(0))), Finding(path, None, rule, detail)
+                    )
+        return list(found.values())
+
+
+def _drop_apostrophes(text: str) -> str:
+    return text.translate({ord(mark): None for mark in APOSTROPHES})
 
 
 def _path_spellings(data_dir: Path) -> list[str]:
@@ -276,17 +315,28 @@ def check_repo(repo: Path, terms: PrivateTerms, staged: bool = False) -> tuple[l
 def scan_message(text: str, terms: PrivateTerms) -> list[Finding]:
     """Private data in a commit message, which is as public as the files it describes.
 
-    Comment lines are checked too: with some settings git keeps them, and they name the branch
-    and the files. Text below git's scissors line (a comment mark, then the scissors) is the
-    copy of the diff that `git commit -v` shows and then drops; the file check covers it.
+    Every line of the message file is checked. git drops comment lines, and the diff that
+    `git commit -v` adds below its scissors line, only with some settings, and a hook cannot
+    see which are in force. Skipping them would let text through whenever git keeps them.
     """
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        mark, _, rest = line.rstrip().partition(" ")
-        if rest == SCISSORS and mark:
-            lines = lines[:index]
-            break
-    return terms.scan("commit message", "\n".join(lines))
+    return terms.scan("commit message", text)
+
+
+def lines_git_wrote(text: str) -> set[int]:
+    """The lines of a message file that git may have written, numbered from 1.
+
+    Those are comment lines, which name the branch and the changed files, and everything from
+    a scissors line down. They are checked like any other line; this only lets a finding there
+    be explained.
+    """
+    written: set[int] = set()
+    below_scissors = False
+    # Split as `scan` counts lines: on the line feed only.
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), start=1):
+        below_scissors = below_scissors or line.rstrip().endswith(SCISSORS)
+        if below_scissors or line.startswith("#"):
+            written.add(number)
+    return written
 
 
 def install_hooks(repo: Path) -> list[Path]:

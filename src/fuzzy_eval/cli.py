@@ -168,12 +168,14 @@ def privacy_check(
         except DataPathError as exc:
             raise fail(str(exc)) from exc
         terms = privacy.PrivateTerms.load(data_dir)
+        git_wrote: set[int] = set()
         if message is not None:
             try:
                 text = message.read_text(encoding="utf-8", errors="replace")
             except OSError as exc:
                 raise fail(f"cannot read the commit message at {message}: {exc}", code=2) from exc
             findings = privacy.scan_message(text, terms)
+            git_wrote = privacy.lines_git_wrote(text)
             scope = "the commit message"
         else:
             findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
@@ -183,6 +185,8 @@ def privacy_check(
 
     for finding in findings:
         typer.echo(str(finding))
+    if any(finding.line in git_wrote for finding in findings):
+        typer.echo(f"note: {privacy.GIT_WROTE_ADVICE}")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:
