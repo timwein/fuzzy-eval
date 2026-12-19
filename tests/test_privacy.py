@@ -584,10 +584,15 @@ def sending(repo: Path, to: str = "refs/heads/topic", what: str = "HEAD", has: s
     return f"{what} {git(repo, 'rev-parse', what).strip()} {to} {has}\n"
 
 
+def address(repo: Path) -> str:
+    """Where a push to origin goes. git gives a pre-push hook this, not the remote's name."""
+    return git(repo, "remote", "get-url", "--push", "origin").strip()
+
+
 def pushed(
-    repo: Path, terms: privacy.PrivateTerms, lines: str, remote: str = "origin"
+    repo: Path, terms: privacy.PrivateTerms, lines: str, remote: str | None = None
 ) -> tuple[list[tuple[str, int | None, str]], int]:
-    sent = privacy.check_push(repo, terms, remote, lines)
+    sent = privacy.check_push(repo, terms, remote or address(repo), lines)
     return [(f.path, f.line, f.rule) for f in sent.findings], sent.commits
 
 
@@ -637,7 +642,7 @@ def test_push_refuses_a_tag_that_points_at_a_file_or_a_folder(pushing, terms):
     for tag, kind in (("a-file", "blob"), ("a-folder", "tree")):
         line = sending(pushing, to=f"refs/tags/{tag}", what=f"refs/tags/{tag}")
         with pytest.raises(privacy.PrivacyError, match=f"refs/tags/{tag} points at a {kind}"):
-            privacy.check_push(pushing, terms, "origin", line)
+            privacy.check_push(pushing, terms, address(pushing), line)
 
 
 def test_push_reads_commit_messages(pushing, terms):
@@ -666,7 +671,9 @@ def test_push_reads_file_names_and_the_rules_that_need_no_private_data(pushing, 
 @pytest.mark.parametrize("ref", ["refs/heads/quuxley-work", "refs/tags/ZQ7-old"])
 def test_push_reads_the_name_of_the_branch_or_tag(pushing, terms, ref):
     save(pushing, "Add notes", {"a.md": "a\n"})
-    findings = privacy.check_push(pushing, terms, "origin", sending(pushing, to=ref)).findings
+    findings = privacy.check_push(
+        pushing, terms, address(pushing), sending(pushing, to=ref)
+    ).findings
     assert [(f.path, f.line) for f in findings] == [(ref, None)]
     assert findings[0].detail.endswith("(in the name of the branch or tag)")
 
@@ -731,10 +738,51 @@ def test_push_asks_the_remote_what_it_has(pushing, tmp_path, terms):
     assert pushed(pushing, terms, line) == (found, 3)
 
 
-def test_push_to_an_address_is_checked_like_a_push_to_a_name(pushing, tmp_path, terms):
-    save(pushing, "Add notes", {"a.md": "a\n"})
-    address = str(tmp_path / "remote.git")
-    assert pushed(pushing, terms, sending(pushing), remote=address) == ([], 1)
+def test_push_asks_the_address_it_was_given_and_no_other(pushing, tmp_path, terms, monkeypatch):
+    """git gives the hook the address with its rewriting rules already applied. Applied a
+    second time, a rule for fetching would send the question to another repository."""
+    made = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
+    found = ([(f"{made}:a.md", 1, "denylist")], 1)
+    remote, mirror = tmp_path / "remote.git", tmp_path / "mirror.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(mirror))
+    git(pushing, "push", "--quiet", str(mirror), "HEAD:refs/heads/main")
+    # Fetch from the mirror, which has the commit. Push to the remote itself, which does not.
+    git(pushing, "config", f"url.{mirror}.insteadOf", str(remote))
+    git(pushing, "config", f"url.{remote}.pushInsteadOf", str(remote))
+    assert address(pushing) == str(remote)
+    assert pushed(pushing, terms, sending(pushing)) == found
+
+    # The remote's name is not an address: it is where git fetches from.
+    with pytest.raises(privacy.PrivacyError, match="could not ask the remote what it has"):
+        privacy.check_push(pushing, terms, "origin", sending(pushing))
+
+    # Settings handed to git in the environment stay in force when the remote is asked.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "never")
+    with pytest.raises(privacy.PrivacyError, match="could not ask the remote.*not allowed"):
+        privacy.check_push(pushing, terms, str(remote), sending(pushing))
+
+
+def test_push_leaves_out_what_the_remote_holds_under_a_tag_only(pushing, terms):
+    """A commit the remote has need not be on one of its branches."""
+    save(pushing, "A release", {"old.md": f"About {TERM}.\n"})
+    git(pushing, "tag", "-a", "v1", "-m", "First cut")
+    # A tag can also be on a file. That is nothing to leave out, and nothing to stop for.
+    git(pushing, "tag", "a-file", git(pushing, "rev-parse", "HEAD:notes.md").strip())
+    git(pushing, "push", "--quiet", "origin", "refs/tags/v1", "refs/tags/a-file")
+    save(pushing, "More work", {"b.md": "b\n"})
+    assert pushed(pushing, terms, sending(pushing)) == ([], 1)
+
+
+def test_push_reads_what_the_remote_lists_one_line_at_a_time(pushing, tmp_path, terms):
+    """A branch name may hold a character that some readers take for the end of a line. What
+    comes after it is still the name, and never a commit to leave out."""
+    made = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
+    start, head = (git(pushing, "rev-parse", name).strip() for name in ("HEAD~1", "HEAD"))
+    for rest in ("HEAD", head):
+        git(tmp_path / "remote.git", "update-ref", f"refs/heads/x\u2028{rest}", start)
+    assert pushed(pushing, terms, sending(pushing)) == ([(f"{made}:a.md", 1, "denylist")], 1)
 
 
 def test_push_reads_all_of_the_history_when_the_remote_holds_commits_not_fetched_here(
@@ -745,12 +793,12 @@ def test_push_reads_all_of_the_history_when_the_remote_holds_commits_not_fetched
     made = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
     found = [(f"{made}:a.md", 1, "denylist")]
 
-    sent = privacy.check_push(pushing, terms, "origin", sending(pushing))
+    sent = privacy.check_push(pushing, terms, address(pushing), sending(pushing))
     assert (sent.commits, sent.not_fetched) == (2, 1)
     assert [(f.path, f.line, f.rule) for f in sent.findings] == found
 
     git(pushing, "fetch", "--quiet", "origin")
-    sent = privacy.check_push(pushing, terms, "origin", sending(pushing))
+    sent = privacy.check_push(pushing, terms, address(pushing), sending(pushing))
     assert (sent.commits, sent.not_fetched) == (1, 0)
     assert [(f.path, f.line, f.rule) for f in sent.findings] == found
 
@@ -884,7 +932,7 @@ def test_push_reads_a_commit_that_deletes_a_file_and_a_file_that_is_not_text(pus
 )
 def test_push_stops_on_a_line_it_cannot_read(pushing, terms, line):
     with pytest.raises(privacy.PrivacyError, match="cannot be read"):
-        privacy.check_push(pushing, terms, "origin", line + "\n")
+        privacy.check_push(pushing, terms, address(pushing), line + "\n")
 
 
 def test_pre_push_hook_hands_over_what_is_pushed_and_blocks_when_the_check_fails(pushing, tmp_path):
@@ -1140,7 +1188,7 @@ def test_cli_require_data_changes_nothing_when_there_is_a_data_directory(
 def test_cli_checks_a_push(monkeypatch, pushing, data_dir, tmp_path):
     monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
     monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", pushing)
-    check = ["privacy-check", "--push", "origin"]
+    check = ["privacy-check", "--push", address(pushing)]
     save(pushing, "Add notes", {"a.md": "a\n"})
     clean = CliRunner().invoke(app, check, input=sending(pushing))
     assert clean.exit_code == 0, clean.output
@@ -1205,7 +1253,8 @@ def test_cli_prints_a_finding_in_a_file_whose_name_is_not_text(monkeypatch, push
     name = os.fsdecode(b"caf\xe9.md")
     git(pushing, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
     made = save_index(pushing, "Add a note")
-    result = CliRunner().invoke(app, ["privacy-check", "--push", "origin"], input=sending(pushing))
+    check = ["privacy-check", "--push", address(pushing)]
+    result = CliRunner().invoke(app, check, input=sending(pushing))
     assert result.exit_code == 1, result.output
     assert f"{made}:caf\\udce9.md:1: denylist: {TERM}" in result.output
 

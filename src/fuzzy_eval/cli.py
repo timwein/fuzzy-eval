@@ -170,10 +170,10 @@ def privacy_check(
         str | None,
         typer.Option(
             "--push",
-            metavar="REMOTE",
-            help="Check every commit a push to this remote (its address or its name) would "
-            "send, as the pre-push hook does. What git gives that hook is read from standard "
-            "input.",
+            metavar="ADDRESS",
+            help="Check every commit a push to this address would send, as the pre-push hook "
+            "does. The address is the one git gives that hook, and what git gives it on "
+            "standard input is read from there.",
         ),
     ] = None,
     require_data: Annotated[

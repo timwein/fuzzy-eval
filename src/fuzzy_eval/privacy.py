@@ -327,7 +327,9 @@ def private_ids(data_dir: Path) -> set[str]:
     return ids
 
 
-def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
+def _git(
+    repo: Path, *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+) -> bytes:
     """Run git in the repository and return what it prints.
 
     Objects are read as they are stored. `git replace` changes what git shows in their place,
@@ -339,6 +341,7 @@ def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
             check=True,
             capture_output=True,
             input=stdin,
+            env=env,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = _text(getattr(exc, "stderr", b"") or str(exc).encode()).strip()
@@ -432,6 +435,9 @@ _NO_NAMES = frozenset({"tree", "parent", "object", "type", "gpgsig", "gpgsig-sha
 _SIGNATURE = re.compile(
     r"^-----BEGIN [A-Z0-9 ]+-----\n.*?^-----END [A-Z0-9 ]+-----\s*\Z", re.MULTILINE | re.DOTALL
 )
+#: What the remote is asked under, so that git connects to the address of the push itself.
+#: See `_remote_has`.
+_PUSH_ADDRESS = "the-address-of-this-push"
 
 
 @dataclass(frozen=True)
@@ -480,11 +486,11 @@ def pushed_refs(lines: str) -> list[PushedRef]:
     return refs
 
 
-def check_push(repo: Path, terms: PrivateTerms, remote: str, lines: str) -> PushCheck:
+def check_push(repo: Path, terms: PrivateTerms, address: str, lines: str) -> PushCheck:
     """Scan what a push would send.
 
-    `remote` is the address the push goes to, or the remote's name, and `lines` is what git
-    gives a pre-push hook. Every commit the remote does not have is read on its own: its
+    `address` is where the push goes and `lines` names what it sends, both as git gives them
+    to a pre-push hook. Every commit the remote does not have is read on its own: its
     message, who wrote it, and the name and contents of each file it adds or changes. A commit
     that puts private text in and a later one that takes it out are both sent, so the state of
     the last commit says nothing about the ones before it. The name of each branch or tag is
@@ -495,7 +501,7 @@ def check_push(repo: Path, terms: PrivateTerms, remote: str, lines: str) -> Push
         return PushCheck([], 0)  # taking a branch or tag off the remote sends nothing
     found: dict[Finding, None] = {}
     commits: dict[str, None] = {}
-    has, not_fetched = _remote_has(repo, remote)
+    has, not_fetched = _remote_has(repo, address)
     for ref in refs:
         found.update(
             dict.fromkeys(terms.scan_name(ref.remote_ref, what="the name of the branch or tag"))
@@ -515,7 +521,7 @@ def check_push(repo: Path, terms: PrivateTerms, remote: str, lines: str) -> Push
     return PushCheck(list(found), len(commits), not_fetched)
 
 
-def _remote_has(repo: Path, remote: str) -> tuple[list[str], int]:
+def _remote_has(repo: Path, address: str) -> tuple[list[str], int]:
     """The commits the remote's branches and tags point at now, as far as this repository has
     them, and how many things they point at that it does not have.
 
@@ -523,13 +529,27 @@ def _remote_has(repo: Path, remote: str) -> tuple[list[str], int]:
     its address changes, or a branch is moved back or deleted there, they name commits the
     remote does not hold, and a push would send those unread.
     """
+    # git gave the hook the address with every `insteadOf` and `pushInsteadOf` rule applied.
+    # Handed back as it is, git would apply `insteadOf` to it again and could ask a different
+    # repository. git rewrites an address once, so a rule made for this one command writes
+    # the address in place of a name that no other rule is for.
+    rules = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    env = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": str(rules + 1),
+        f"GIT_CONFIG_KEY_{rules}": f"url.{address}.insteadOf",
+        f"GIT_CONFIG_VALUE_{rules}": _PUSH_ADDRESS,
+    }
     try:
-        listed = _git(repo, "ls-remote", "--", remote)
+        listed = _git(repo, "ls-remote", _PUSH_ADDRESS, env=env)
     except PrivacyError as exc:
         raise PrivacyError(
             f"could not ask the remote what it has, so the push was not checked. {exc}"
         ) from exc
-    ids = sorted({line.split()[0] for line in os.fsdecode(listed).splitlines() if line.strip()})
+    # Each line is `<ID>\t<name>`. A name can hold a character that `splitlines` or `split`
+    # breaks at, and what follows it would be taken for an ID.
+    first = {line.partition("\t")[0] for line in os.fsdecode(listed).split("\n")}
+    ids = sorted(i for i in first if _OBJECT_ID.fullmatch(i))
     if not ids:
         return [], 0
     known = _git(repo, "cat-file", "--batch-check", stdin="\n".join(ids).encode() + b"\n")
