@@ -450,7 +450,15 @@ def test_cli_mock_run_writes_records_under_the_data_repo(monkeypatch, data):
     (run,) = (data.results_dir / "runs").iterdir()
     saved, records = read_run(data.results_dir, run.name)
     assert len(records) == 18 and saved.config.mock and saved.config.n == 3
-    assert saved.config.estimated_usd == pytest.approx(saved.config.estimated_usd)
+    # The estimate saved with the run is the estimator's figure for the plan that ran, and it
+    # is more than the expected output of those 18 calls alone.
+    priced = estimate(plan(data, n=3).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False)
+    output_alone = 9 * sum(
+        call_cost(model, Usage(output=DEFAULTS.expected_output_tokens), REGISTRY)
+        for model in (HAIKU, OPUS)
+    )
+    assert saved.config.estimated_usd == pytest.approx(priced.cost_usd)
+    assert saved.config.estimated_usd > output_alone > 0
 
 
 def test_cli_run_needs_a_data_directory_for_results(monkeypatch):
