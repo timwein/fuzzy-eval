@@ -16,7 +16,7 @@ samples:
 
 # A real run will not start if its worst-case estimate is higher than this, and stops once
 # spend reaches it.
-max_run_usd: 25
+max_run_usd: 35
 
 # Retries with backoff on rate limits and server errors (done by the API client library).
 max_retries: 5

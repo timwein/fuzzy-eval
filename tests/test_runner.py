@@ -215,7 +215,8 @@ def test_example_suite_runs_on_two_mock_models_with_every_spec_field(data):
     assert saved.status == "completed" and saved.finished_at is not None
     assert saved.config.mock is True and saved.config.suite == "battery"
     assert [m.id for m in saved.config.models] == [HAIKU.id, OPUS.id]
-    assert saved.config.max_run_usd == 25 and saved.tasks == ["EX1 v1", "EX2 v1", "EX3 v1"]
+    assert saved.tasks == ["EX1 v1", "EX2 v1", "EX3 v1"]
+    assert saved.config.max_run_usd == DEFAULTS.max_run_usd  # the cap the run was held to
     assert (saved.totals.calls_planned, saved.totals.calls_made, saved.totals.errors) == (14, 14, 0)
     assert saved.totals.cost_usd == pytest.approx(sum(r.cost_usd for r in records))
     assert saved.totals.usage.output == sum(r.usage.output for r in records)
@@ -932,7 +933,8 @@ def test_cli_run_with_nothing_ready_lists_why_and_exits_one(monkeypatch, data):
     assert "Skipped 3 tasks that cannot run yet" in flat
     assert "Models: haiku = claude-haiku-5-5, opus = claude-opus-5-5" in flat
     assert "0 tasks, 0 calls. Expected $0.00: no task in this suite is ready to run" in flat
-    assert "Cap $25.00 (max_run_usd)." in flat and "Worst" not in flat  # no empty table
+    cap = f"Cap ${DEFAULTS.max_run_usd:,.2f} (max_run_usd)."
+    assert cap in flat and "Worst" not in flat  # no empty table
 
 
 def test_cli_cost_estimate_offline_prices_the_examples(monkeypatch):
@@ -944,7 +946,8 @@ def test_cli_cost_estimate_offline_prices_the_examples(monkeypatch):
     expected = estimate(made.calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False)
     flat = " ".join(result.output.split())
     assert f"3 tasks, 18 calls. Expected ${expected.cost_usd:,.2f}" in flat
-    assert f"worst case ${expected.worst_case_usd:,.2f}; cap $25.00" in flat
+    cap = f"cap ${DEFAULTS.max_run_usd:,.2f} (max_run_usd)."
+    assert f"worst case ${expected.worst_case_usd:,.2f}; {cap}" in flat
     assert "haiku = claude-haiku-5-5, opus = claude-opus-5-5" in flat
     assert "approximated at three characters per token" in flat
 

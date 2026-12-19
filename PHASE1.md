@@ -15,7 +15,7 @@ Done when: `uv run fe --help` works; CI passes on an empty test.
 ## Step 2: Config, data path, privacy guard
 
 - `config/models.yaml` with exact model IDs for the current Claude Haiku, Sonnet, Opus and Fable models (confirm against the API's model list), plus per-million-token prices used by the cost estimator.
-- `config/defaults.yaml`: `max_tokens`, default samples, `max_run_usd: 25` for phase 1.
+- `config/defaults.yaml`: `max_tokens`, default samples, `max_run_usd: 35` for phase 1.
 - `FUZZY_EVAL_DATA` resolution; clear error if it points inside this repo.
 - `fe privacy-check` and a pre-commit hook (SPEC section 3).
 
