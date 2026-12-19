@@ -376,3 +376,83 @@ produced none. The probe files were removed. Both hooks ran on every commit of t
    too.
 7. `run.json` now also records the worst case the run was allowed on (`worst_case_usd`).
 8. The worst-case refusal applies to real runs only. A mock run spends nothing.
+
+# Review fixes, part two: two forecast guards
+
+Two smaller gaps from the same review, added to the same pull request on 2026-12-18. Every
+rubric line was graded that day against the test or command named beside it.
+
+## Plan
+
+- [x] F6 A task that is scored as a forecast must say what it resolves on. `schemas/tasks.py`,
+  `tests/test_validation.py`, `SPEC.md` section 4.1.
+- [x] F7 A forecast is not resolved before its date unless `--force` is given. `forecasts.py`,
+  `cli.py` (`forecast resolve`), `tests/test_forecasts.py`, `SPEC.md` sections 4.5 and 9.
+
+## Rubric, graded
+
+### F6: a forecast task needs a `resolves` block (`tests/test_validation.py`: 26 tests, 20 before)
+
+- [x] 6.1 A task whose method is `brier` or `consensus_skill` and that has no `resolves` block,
+  left out or null, is an issue: `fe validate` exits 1 and names the file, the task and the rule.
+  PASS: `test_a_forecast_task_without_a_resolves_block_is_caught` (both methods, both ways of
+  leaving it out), `test_cli_fails_a_forecast_task_without_a_resolves_block`. With the rule
+  switched off, all five fail; with `consensus_skill` left out of it, its two cases fail.
+- [x] 6.2 Such a task is not loaded, so it cannot be run or estimated. PASS: last assertion of
+  the first test in 6.1. By hand on a copy of `examples/`: `fe cost estimate` planned 2 tasks.
+- [x] 6.3 The same task with its `resolves` block passes. A task with another method passes with
+  a `resolves` block and without one. PASS:
+  `test_a_resolves_block_is_optional_for_the_other_methods`,
+  `test_examples_validate_cleanly_and_can_all_run`.
+- [x] 6.4 The examples still validate, and `SPEC.md` 4.1 states the rule. PASS: the second test
+  in 6.3; read.
+
+### F7: no early resolution without `--force` (`tests/test_forecasts.py`: 41 tests, 39 before)
+
+- [x] 7.1 Before its resolution date, `fe forecast resolve` exits 1, names the date and
+  `--force`, and leaves the record byte for byte as it was. PASS:
+  `test_a_forecast_is_not_resolved_before_its_date_unless_forced`. With the check switched off,
+  three tests fail.
+- [x] 7.2 On its resolution date and after it, a forecast resolves without `--force`. PASS: same
+  test (due today, and 30 days overdue). With the check made to refuse on the date itself, two
+  tests fail.
+- [x] 7.3 With `--force` an early outcome is recorded, and the command says it was early. PASS:
+  same test, and `test_three_forecasts_are_added_resolved_and_scored`, where the forced outcome
+  is scored with the other two. With `--force` ignored, three tests fail.
+- [x] 7.4 `--force` changes nothing else: an unknown ID, a second resolution, a bad outcome and a
+  damaged record are refused as before. PASS: same test, and
+  `test_a_damaged_record_is_reported_not_rewritten`.
+- [x] 7.5 The date is the same "today" that `fe forecast list --due` uses. PASS: last part of
+  the 7.1 test, which moves that date on by a day. With the system clock read directly instead,
+  it fails. A caller that passes its own moment is judged by that moment:
+  `test_an_early_resolution_is_judged_by_the_moment_it_is_given`.
+- [x] 7.6 `SPEC.md` 4.5 and the command summary describe it. PASS: read.
+
+### Across both
+
+- [x] Y.1 `ruff check`, `ruff format --check` and `pytest` pass with no data directory and no
+  key, and no test is skipped. PASS: 292 passed, 0 skipped, exit 0.
+- [x] Y.2 `fe privacy-check` and `fe validate` pass with the real data directory. PASS: 64 files,
+  no findings; no issues.
+- [ ] Y.3 CI passes on the pull request. Not graded yet: this commit is not pushed.
+
+## Review
+
+**Checked by hand, on a copy of `examples/`.** With the `resolves` block taken out of the
+forecast example, `fe validate` exited 1 and named the task. A forecast added for a later date
+was refused today with the record unchanged, recorded with `--force`, and refused a second time.
+
+**Decisions made where the request was silent.**
+
+1. A forecast task is one whose method is `brier` or `consensus_skill`. Both are scored from
+   the forecast record, which takes its question, date and source from the `resolves` block.
+2. The rule sits in the task schema, next to the answer-key rule, so every reader of a task file
+   applies it. A task that breaks it is reported and left out, like any other schema error.
+3. "Before its date" means today is earlier than the resolution date. On the date itself the
+   outcome is accepted.
+4. An outcome recorded with `--force` is scored like any other. Nothing in the record marks it
+   as forced; its `resolved_at` is earlier than its `resolution_date`, which shows it.
+
+**Not covered.** `fe forecast list` and the report do not flag an outcome that was recorded
+early. Timestamps in the record are in UTC and "today" is the local date, so near midnight the
+two can name different days.

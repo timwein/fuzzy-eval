@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from typer.testing import CliRunner
 
@@ -69,6 +71,55 @@ def test_missing_answer_key_is_caught(data):
         "tasks/battery.yaml: EX2: grading.answer_key is required for answer_key_judge "
         "and replay tasks"
     ]
+
+
+@pytest.mark.parametrize("method", ["brier", "consensus_skill"])
+@pytest.mark.parametrize("left", ["out", "null"])
+def test_a_forecast_task_without_a_resolves_block_is_caught(data, method, left):
+    def strip(tasks):
+        tasks[2]["grading"]["method"] = method
+        if left == "out":
+            del tasks[2]["resolves"]
+        else:
+            tasks[2]["resolves"] = None
+
+    rewrite_yaml(battery(data), strip)
+    assert issues(data) == [
+        "tasks/battery.yaml: EX3: resolves is required for brier and consensus_skill tasks: "
+        "a forecast needs a date, a question and a source"
+    ]
+    # A task that fails the check is not loaded, so it can be neither run nor estimated.
+    assert [task.id for task in load_data(data).tasks] == ["EX1", "EX2"]
+
+
+def test_a_resolves_block_is_optional_for_the_other_methods(data):
+    block = {"date": dt.date(2027, 3, 31), "question": "Synthetic?", "source": "synthetic"}
+
+    def edit(tasks):
+        tasks[0]["resolves"] = block  # graded side by side, with a question that resolves
+        tasks[2]["grading"]["method"] = "side_by_side"  # keeps its block under another method
+
+    assert [task.resolves is None for task in load_data(data).tasks] == [True, True, False]
+    rewrite_yaml(battery(data), edit)
+    loaded = load_data(data)
+    assert loaded.issues == []
+    assert [task.resolves is None for task in loaded.tasks] == [False, True, False]
+
+    # The same block is what a forecast method asks for.
+    rewrite_yaml(battery(data), lambda tasks: tasks[0]["grading"].update(method="consensus_skill"))
+    assert issues(data) == []
+
+
+def test_cli_fails_a_forecast_task_without_a_resolves_block(monkeypatch, data):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    rewrite_yaml(battery(data), lambda tasks: tasks[2].pop("resolves"))
+    result = CliRunner().invoke(app, ["validate"])
+    assert result.exit_code == 1
+    assert (
+        "issue: tasks/battery.yaml: EX3: resolves is required for brier and consensus_skill tasks"
+    ) in " ".join(result.output.split())
+    assert "validation found 1 issue" in result.output
+    assert "EX3 v1" not in result.output  # it is not in the table of tasks
 
 
 def test_ready_task_with_an_input_that_is_not_snapshotted_is_caught(data):

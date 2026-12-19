@@ -836,11 +836,15 @@ def forecast_resolve(
         int,
         typer.Option("--outcome", min=0, max=1, help="1 if it happened, 0 if it did not."),
     ],
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Record the outcome before the forecast's resolution date."),
+    ] = False,
 ) -> None:
-    """Record how a forecast turned out."""
+    """Record how a forecast turned out. Before its resolution date this needs --force."""
     repo = writable_repo()
     try:
-        forecast = forecast_record.resolve(repo.results_dir, forecast_id, outcome)
+        forecast = forecast_record.resolve(repo.results_dir, forecast_id, outcome, force=force)
         resolved = sum(
             1
             for other in forecast_record.load(repo.results_dir)
@@ -849,6 +853,11 @@ def forecast_resolve(
     except ConfigError as exc:
         raise fail(str(exc)) from exc
     typer.echo(f"Resolved {forecast.forecast_id} as {outcome}: {forecast.question}")
+    if forecast.resolution_date > forecast_record.today():
+        typer.echo(
+            f"    Recorded before its resolution date, {forecast.resolution_date}, "
+            "because --force was given."
+        )
     typer.echo(
         f"    The forecast was {forecast.probability:g}; squared error "
         f"{(forecast.probability - outcome) ** 2:.4f}."

@@ -103,10 +103,15 @@ def test_three_forecasts_are_added_resolved_and_scored(fe, data):
     listed = fe("forecast", "list", "--due")
     assert "3 forecasts: 0 resolved, 3 open, of which 2 due" in listed.output
 
+    # The task's forecast resolves on 2027-01-11, which has not come: its outcome needs --force.
+    early = fe("forecast", "resolve", stored[0].forecast_id, "--outcome", "1")
+    assert early.exit_code == 1 and "pass --force" in " ".join(early.output.split())
     for item, outcome in zip(stored, ("1", "0", "0"), strict=True):
-        resolved = fe("forecast", "resolve", item.forecast_id, "--outcome", outcome)
+        force = ("--force",) if item is stored[0] else ()
+        resolved = fe("forecast", "resolve", item.forecast_id, "--outcome", outcome, *force)
         assert resolved.exit_code == 0, resolved.output
         assert f"Resolved {item.forecast_id} as {outcome}: {item.question}" in resolved.output
+        assert ("before its resolution date, 2027-01-11" in resolved.output) == bool(force)
     assert "3 forecasts resolved so far. A Brier score is reported from 50" in resolved.output
     assert "The forecast was 0.2; squared error 0.0400." in resolved.output
 
@@ -408,7 +413,7 @@ def test_a_very_long_probability_line_is_refused_quickly():
 
 
 def test_resolving_twice_is_refused_and_an_unknown_id_is_an_error(fe, data):
-    write(data, [forecast(1, 0.9, None), forecast(2, 0.6, None)])
+    write(data, [forecast(index, 0.9, None, resolution_date=TODAY) for index in (1, 2)])
     assert fe("forecast", "resolve", "f-001", "--outcome", "1").exit_code == 0
     again = fe("forecast", "resolve", "f-001", "--outcome", "0")
     assert again.exit_code == 1
@@ -466,6 +471,79 @@ def test_resolving_one_forecast_leaves_every_other_line_as_it_was(data):
     assert sorted(item.name for item in path.parent.iterdir()) == ["forecasts.jsonl"]
 
 
+def test_a_forecast_is_not_resolved_before_its_date_unless_forced(fe, monkeypatch, data):
+    tomorrow = TODAY + dt.timedelta(days=1)
+    write(
+        data,
+        [
+            forecast(1, 0.9, None, resolution_date=tomorrow),
+            forecast(2, 0.6, None, resolution_date=TODAY),  # due today
+            forecast(3, 0.3, None, resolution_date=TODAY - dt.timedelta(days=30)),  # overdue
+            forecast(4, 0.2, None, resolution_date=tomorrow),
+            forecast(5, 0.1, None, resolution_date=tomorrow),
+        ],
+    )
+    path = forecasts_path(data.results_dir)
+    before = path.read_bytes()
+
+    early = fe("forecast", "resolve", "f-001", "--outcome", "1")
+    assert early.exit_code == 1
+    assert (
+        "f-001 resolves on 2026-12-19, and today is 2026-12-18. If the outcome is already "
+        "settled, pass --force to record it now"
+    ) in " ".join(early.output.split())
+    assert path.read_bytes() == before  # nothing was written, and nothing was left behind
+    assert sorted(item.name for item in path.parent.iterdir()) == ["forecasts.jsonl"]
+
+    # On its date and after it, no flag is needed, and the flag adds nothing when given.
+    on_time = fe("forecast", "resolve", "f-002", "--outcome", "1")
+    overdue = fe("forecast", "resolve", "f-003", "--outcome", "0", "--force")
+    for result in (on_time, overdue):
+        assert result.exit_code == 0, result.output
+        assert "before its resolution date" not in result.output
+
+    forced = fe("forecast", "resolve", "f-001", "--outcome", "1", "--force")
+    assert forced.exit_code == 0, forced.output
+    assert "Resolved f-001 as 1: Synthetic question 1?" in forced.output
+    assert (
+        "Recorded before its resolution date, 2026-12-19, because --force was given."
+    ) in " ".join(forced.output.split())
+    stored = load(data.results_dir)
+    assert [item.resolved_outcome for item in stored] == [1, 1, 0, None, None]
+    assert dt.datetime.now(UTC) - stored[0].resolved_at < dt.timedelta(minutes=1)
+    assert score_forecasts(stored)[0].resolved == 3  # an outcome recorded early is scored
+
+    # --force is only about the date. Everything else is refused as it was.
+    again = fe("forecast", "resolve", "f-001", "--outcome", "0", "--force")
+    assert again.exit_code == 1 and "f-001 was already resolved as 1" in again.output
+    unknown = fe("forecast", "resolve", "f-404", "--outcome", "1", "--force")
+    assert unknown.exit_code == 1 and "there is no forecast f-404" in unknown.output
+    assert fe("forecast", "resolve", "f-004", "--outcome", "2", "--force").exit_code == 2
+    assert load(data.results_dir)[3].resolved_outcome is None
+
+    # The date is the one `fe forecast list --due` goes by: a day later, f-004 has come due.
+    assert fe("forecast", "resolve", "f-004", "--outcome", "0").exit_code == 1
+    monkeypatch.setattr(forecasts, "today", lambda: tomorrow)
+    assert "f-004  due  resolves 2026-12-19" in fe("forecast", "list", "--due").output
+    assert fe("forecast", "resolve", "f-004", "--outcome", "0").exit_code == 0
+    assert [item.resolved_outcome for item in load(data.results_dir)] == [1, 1, 0, 0, None]
+
+
+def test_an_early_resolution_is_judged_by_the_moment_it_is_given(data):
+    write(data, [forecast(1, 0.9, None), forecast(2, 0.6, None)])  # both resolve on 2027-01-11
+    # Noon UTC two days before is still before the date in every time zone.
+    too_soon = dt.datetime(2027, 1, 9, 12, tzinfo=UTC)
+    with pytest.raises(ForecastError, match=r"f-001 resolves on 2027-01-11, and today is 2027-01-"):
+        resolve(data.results_dir, "f-001", 1, now=too_soon)
+    assert [item.resolved_outcome for item in load(data.results_dir)] == [None, None]
+    forced = resolve(data.results_dir, "f-001", 1, now=too_soon, force=True)
+    assert (forced.resolved_outcome, forced.resolved_at) == (1, too_soon)
+    # Noon UTC the day after is past the date in every time zone.
+    late = resolve(data.results_dir, "f-002", 0, now=dt.datetime(2027, 1, 12, 12, tzinfo=UTC))
+    assert late.resolved_outcome == 0
+    assert [item.resolved_outcome for item in load(data.results_dir)] == [1, 0]
+
+
 def test_a_damaged_record_is_reported_not_rewritten(fe, data):
     path = forecasts_path(data.results_dir)
     path.parent.mkdir(parents=True)
@@ -475,7 +553,8 @@ def test_a_damaged_record_is_reported_not_rewritten(fe, data):
         resolve(data.results_dir, "f-002", 1)
     with pytest.raises(ResultsError, match="not a valid Forecast"):
         load(data.results_dir)
-    for arguments in (("forecast", "list"), ("forecast", "resolve", "f-002", "--outcome", "1")):
+    resolving = ("forecast", "resolve", "f-002", "--outcome", "1")
+    for arguments in (("forecast", "list"), resolving, (*resolving, "--force")):
         result = fe(*arguments)
         assert result.exit_code == 1 and "not a valid" in result.output
     assert path.read_text() == damaged

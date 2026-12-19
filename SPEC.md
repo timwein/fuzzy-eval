@@ -71,12 +71,12 @@ grading:
   method: side_by_side       # side_by_side | answer_key_judge | brier | consensus_skill | event_overlap | rank_corr | slack | human_quiz
   notes: What a strong answer does (shown to the human grader after they pick, never to the model).
   answer_key: null           # required for answer_key_judge and replay
-resolves: null               # or {date: 2027-03-31, question: "...", source: "..."} for forecast-like tasks
+resolves: null               # or {date: 2027-03-31, question: "...", source: "..."}; required for brier and consensus_skill
 phase1: false                # optional; marks tasks in the phase 1 sanity run
 status: ready                # ready | needs_inputs | needs_review | needs_writing | retired
 ```
 
-Validation: unique `id`+`version`; every input ID exists in the manifest; `answer_key` present when the method needs it; `status: ready` only if all inputs have snapshots with matching hashes.
+Validation: unique `id`+`version`; every input ID exists in the manifest; `answer_key` present when the method needs it; `resolves` present when the method scores a forecast (`brier`, `consensus_skill`); `status: ready` only if all inputs have snapshots with matching hashes.
 
 ### 4.2 Input manifest (`inputs/MANIFEST.yaml`)
 
@@ -130,6 +130,8 @@ resolution_date, resolution_source, probability,
 consensus_probability, consensus_source, consensus_as_of,
 tools (on|off), resolved_outcome (null|0|1), resolved_at
 ```
+
+An outcome is recorded on or after `resolution_date`. `fe forecast resolve` refuses an earlier one unless `--force` is given, which is for a question that settled early. A forced outcome is scored like any other.
 
 ## 5. Runner
 
@@ -211,7 +213,7 @@ fe run --suite battery --models opus,haiku [--tools none|search|search_code] [--
 fe grade build --run <id> --compare <A> <B>
 fe grade ingest <grades.json>
 fe judge run --run <id> --judge <model>
-fe forecast add | resolve | list
+fe forecast add | resolve [--force] | list
 fe score --run <id>
 fe report --month YYYY-MM
 fe ledger add | resolve | list --due
