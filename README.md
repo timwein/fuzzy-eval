@@ -105,4 +105,4 @@ Other commands: `fe snapshot add` freezes an input, `fe run --dry-run` prints th
 
 Phase 1 is built: config, privacy guard, schemas and validation, snapshots, the runner, the blind grading page, scoring, reports and the forecast record. The next step is the first real run: a Haiku-versus-Opus sanity check on 8 to 10 private tasks. If the eval cannot tell a small model from a frontier one, it is broken.
 
-Later phases add an explanation round with planted errors and transfer questions, backtests against outcomes that came after the model's training data, monthly orchestration, the Slack scenario, correction replay, pushback, event backtests and adversarial reading. See `PHASE1.md` for the build plan and `SPEC.md` for the design.
+Later phases add an explanation round with planted errors and transfer questions, backtests against outcomes that came after the model's training data, monthly orchestration, the Slack scenario, correction replay, pushback, event backtests and adversarial reading. See `DESIGN.md` for the reasoning behind each capability and grading choice, `SPEC.md` for how the code works, and `PHASE1.md` for the build plan.
