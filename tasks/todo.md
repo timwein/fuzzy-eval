@@ -200,3 +200,94 @@ built and when a forecast is read from an output).
   and build and cache directories.
 - The shared git hooks directory has a `pre-commit` hook that runs the privacy check. It does
   nothing in a checkout that lacks the harness.
+
+# Review fixes after phase 1: plan and verification rubric
+
+A review of steps 1 to 8 found five thin spots. This change fixes them. Every rubric line is
+graded at the end with the test or command that proves it.
+
+## Plan
+
+- [ ] F1 Privacy check: file names, more spellings of the data path, commit messages.
+  `privacy.py`, `cli.py` (`privacy-check`), `tests/test_privacy.py`, `README.md`, `SPEC.md`
+  section 3.
+- [ ] F2 Replace the assertion in `tests/test_runner.py` that compared a value with itself.
+- [ ] F3 A model that is being compared cannot be the grader. `grading/ingest.py`,
+  `grading/page.py`, `tests/test_grading.py`.
+- [ ] F4 `fe run` refuses a task whose prompt changed without a new version. `runner/run.py`,
+  `io/results.py`, `tests/test_runner.py`.
+- [ ] F5 Cost cap: a failed call counts its estimated input tokens, and a real run is refused
+  up front on the worst-case estimate. `runner/run.py`, `schemas/runs.py`, `cli.py`, `SPEC.md`
+  sections 4.3 and 5, tests.
+
+## Rubric
+
+### F1: privacy check
+
+- [ ] 1.1 A file whose name holds a denylisted term fails, whether its words are joined by
+  spaces, hyphens, underscores or dots, in any case.
+- [ ] 1.2 A file whose name holds a private ID fails, as written and with `-` in place of `_`.
+- [ ] 1.3 Part of a word in a file name is not a match.
+- [ ] 1.4 The finding names the file and says the match is in its name. Staged mode checks
+  names too.
+- [ ] 1.5 `$HOME/...` and `${HOME}/...` spellings of the data path fail.
+- [ ] 1.6 A `../` path that ends in the data directory fails, with one `../` or several. A
+  sibling directory with a longer name passes.
+- [ ] 1.7 A data path that ends a sentence fails. The same path with a file extension added is
+  a different name and passes.
+- [ ] 1.8 `fe privacy-check --message FILE` fails on a denylisted term, a private ID or a data
+  path in a commit message, names the line, and passes a clean message.
+- [ ] 1.9 Text below git's scissors line is ignored. Comment lines above it are checked.
+- [ ] 1.10 With no data directory, the message check passes and says that nothing private was
+  checked.
+- [ ] 1.11 `--install-hook` installs `pre-commit` and `commit-msg`. A hook that is not ours is
+  left alone and named. Installing again is fine.
+- [ ] 1.12 The `commit-msg` hook blocks a commit when the check fails, hands the check the
+  message file, and does nothing in a checkout without the harness or with an older one.
+- [ ] 1.13 `fe privacy-check` passes on this repo with no data directory (the CI case) and with
+  the real one (manual).
+- [ ] 1.14 The privacy tests that were there before still pass, with the hook tests updated for
+  the second hook.
+
+### F2: the empty assertion
+
+- [ ] 2.1 The test compares the saved estimate with one worked out separately from the same
+  plan, and it fails when the estimate is not saved.
+
+### F3: the grader
+
+- [ ] 3.1 `fe grade ingest` rejects a grades file whose grader is either compared model, by ID
+  or registry name, in any case. Nothing is stored.
+- [ ] 3.2 A person and a third model are accepted as graders.
+- [ ] 3.3 `fe grade build` refuses to build a page whose grader is one of the compared models.
+
+### F4: a changed prompt
+
+- [ ] 4.1 After a real run, a task whose prompt changed without a new version is skipped by
+  `fe run`, `fe cost estimate` and `--dry-run`, with the earlier run named. Other tasks run.
+- [ ] 4.2 With a new version, the task runs.
+- [ ] 4.3 With the original prompt restored, the task runs.
+- [ ] 4.4 A mock run does not freeze a prompt, and neither does a call that failed.
+- [ ] 4.5 With no results yet, nothing is refused.
+
+### F5: the cost cap
+
+- [ ] 5.1 A failed call's record counts the estimated input tokens of the request that failed,
+  priced at the model's input rate, and is marked `usage_estimated`.
+- [ ] 5.2 Usage the API did report for a failed call is kept and added to.
+- [ ] 5.3 A successful call's usage is the API's own, with `usage_estimated` false.
+- [ ] 5.4 Run totals and the cap include the estimate.
+- [ ] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before anything
+  is sent, including one whose expected estimate is under the cap.
+- [ ] 5.6 A real run whose worst case is under the cap goes ahead. A mock run is never refused.
+- [ ] 5.7 `fe cost estimate` says when `fe run` would refuse the plan.
+- [ ] 5.8 `SPEC.md` sections 4.3 and 5 describe the new field and the cap rule, and the
+  every-field test knows the new field.
+
+### Across the change
+
+- [ ] X.1 `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest` pass with no
+  data directory and no key, and no test is skipped.
+- [ ] X.2 `uv run fe privacy-check` passes with the real data directory.
+- [ ] X.3 The commands still work end to end on the examples with the mock client.
+- [ ] X.4 CI passes on the pull request.
