@@ -338,7 +338,8 @@ graded on 2026-12-18 against the test or command named beside it.
   score, report. A compared model as grader was refused and nothing stored. With the copy's
   run marked as real and one prompt edited in place, estimate and run skipped that task and
   named the run; with its version bumped it ran.
-- [ ] X.4 CI passes on the pull request. Not graded yet: the pull request is not open.
+- [x] X.4 CI passes on the pull request. PASS: both checks passed on the pull request's first
+  push.
 
 ## Review
 
