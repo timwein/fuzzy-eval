@@ -312,8 +312,8 @@ graded on 2026-12-18 against the test or command named beside it.
 - [x] 5.4 Run totals and the cap include the estimate. PASS:
   `test_failed_calls_count_toward_the_cost_cap` and the totals lines of the 5.1 test. With the
   estimate removed, all three tests fail.
-- [x] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before anything
-  is sent, including one whose expected estimate is under the cap. PASS:
+- [x] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before any model
+  call is made, including one whose expected estimate is under the cap. PASS:
   `test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap` (expected under, worst over),
   `test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap` (both over). With the old
   comparison restored, the first of these fails.

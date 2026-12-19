@@ -391,8 +391,8 @@ def cost_estimate(
     print_estimate(plan, result, defaults)
     if result.worst_case_usd > defaults.max_run_usd:
         typer.echo(
-            "The worst case is over the cap, so `fe run` would refuse this plan and send "
-            f"nothing. {OVER_CAP_ADVICE}"
+            "The worst case is over the cap, so `fe run` would refuse this plan before making "
+            f"a model call. {OVER_CAP_ADVICE}"
         )
 
 
@@ -451,7 +451,7 @@ def run(
         # pass the cap even if every call runs to its limit.
         raise fail(
             f"the worst case of ${result.worst_case_usd:,.2f} is over max_run_usd "
-            f"(${defaults.max_run_usd:,.2f}). Nothing was sent. {OVER_CAP_ADVICE}"
+            f"(${defaults.max_run_usd:,.2f}). No model call was made. {OVER_CAP_ADVICE}"
         )
 
     def progress(done: int, total: int, record: RunRecord) -> None:

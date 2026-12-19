@@ -607,7 +607,7 @@ def test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap(monkeypatch, data
     )
     result = CliRunner().invoke(app, ["run", "--models", "opus", "--n", "3"])
     assert result.exit_code == 1
-    assert "over max_run_usd ($1.00). Nothing was sent." in result.output.replace("\n", " ")
+    assert "over max_run_usd ($1.00). No model call was made." in result.output.replace("\n", " ")
     assert not data.results_dir.exists()
 
 
@@ -647,7 +647,7 @@ def test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap(monkeypatch, da
     flat = " ".join(result.output.split())
     assert (
         f"the worst case of ${priced.worst_case_usd:,.2f} is over max_run_usd "
-        f"(${capped.max_run_usd:,.2f}). Nothing was sent."
+        f"(${capped.max_run_usd:,.2f}). No model call was made."
     ) in flat
     assert f"Expected ${priced.cost_usd:,.2f}" in flat
     assert sent == [] and not data.results_dir.exists()
@@ -655,7 +655,7 @@ def test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap(monkeypatch, da
     # The same plan as a mock run spends nothing, so it is not held to the worst case.
     mocked = CliRunner().invoke(app, [*arguments, "--mock"])
     assert mocked.exit_code == 0, mocked.output
-    assert "Nothing was sent" not in mocked.output and "9 of 9 calls made" in mocked.output
+    assert "No model call was made" not in mocked.output and "9 of 9 calls made" in mocked.output
 
 
 def test_cli_cost_estimate_says_when_a_run_would_be_refused(monkeypatch, data):
