@@ -312,6 +312,10 @@ def price(
         raise fail(f"could not count tokens: {exc}") from exc
 
 
+#: What to do about a plan whose worst case is over the cap.
+OVER_CAP_ADVICE = "Run fewer tasks, models or samples, or raise the cap in config/defaults.yaml."
+
+
 def print_estimate(plan: Plan, result: Estimate, defaults: Defaults) -> None:
     out = console()
     models = "Models: " + ", ".join(f"{model.name} = {model.id}" for model in plan.models)
@@ -383,7 +387,13 @@ def cost_estimate(
             client = AnthropicClient(defaults.max_retries, defaults.max_pause_resumes)
         except ConfigError:
             typer.echo(f"note: {API_KEY_ENV} is not set, so token counts are approximate")
-    print_estimate(plan, price(plan, defaults, registry, client), defaults)
+    result = price(plan, defaults, registry, client)
+    print_estimate(plan, result, defaults)
+    if result.worst_case_usd > defaults.max_run_usd:
+        typer.echo(
+            "The worst case is over the cap, so `fe run` would refuse this plan and send "
+            f"nothing. {OVER_CAP_ADVICE}"
+        )
 
 
 @app.command()
@@ -436,11 +446,12 @@ def run(
         raise fail(str(exc)) from exc
     result = price(plan, defaults, registry, None if mock else client)
     print_estimate(plan, result, defaults)
-    if not mock and result.cost_usd > defaults.max_run_usd:
+    if not mock and result.worst_case_usd > defaults.max_run_usd:
+        # Refused on the worst case, not the expected cost: a real run must not be able to
+        # pass the cap even if every call runs to its limit.
         raise fail(
-            f"the estimate of ${result.cost_usd:,.2f} is over max_run_usd "
-            f"(${defaults.max_run_usd:,.2f}). Nothing was sent. Run fewer tasks, models or "
-            "samples, or raise the cap in config/defaults.yaml."
+            f"the worst case of ${result.worst_case_usd:,.2f} is over max_run_usd "
+            f"(${defaults.max_run_usd:,.2f}). Nothing was sent. {OVER_CAP_ADVICE}"
         )
 
     def progress(done: int, total: int, record: RunRecord) -> None:
@@ -460,6 +471,7 @@ def run(
             registry,
             mock=mock,
             estimated_usd=result.cost_usd,
+            worst_case_usd=result.worst_case_usd,
             progress=progress,
         )
     except ConfigError as exc:
@@ -470,6 +482,11 @@ def run(
         f"{totals.calls_planned} calls made, {totals.errors} failed, ${totals.cost_usd:,.2f}"
         f"{' (mock client: no real spend)' if mock else ''}."
     )
+    if totals.errors:
+        typer.echo(
+            "A failed call reports no usage, so each one is counted at the estimated input "
+            "tokens of its request (usage_estimated in the records)."
+        )
     if summary.note:
         typer.echo(f"Note: {summary.note}. Not sent: {count(len(summary.not_run), 'call')}.")
     if totals.model_id_mismatches:

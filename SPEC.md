@@ -105,7 +105,9 @@ tools, system_prompt_id, prompt_sha256, inputs_sha256,
 sample_index,
 messages_sent_sha256,        # the full request, hashed; the request itself is stored alongside
 response_text, tool_calls[], stop_reason,
-usage {input, output, cache_read, cache_write}, cost_usd, latency_s,
+usage {input, output, cache_read, cache_write},
+usage_estimated,             # true when usage and cost_usd include an estimate for a request that failed
+cost_usd, latency_s,
 error (null or message)
 ```
 
@@ -138,7 +140,7 @@ tools (on|off), resolved_outcome (null|0|1), resolved_at
 - **Frozen prompts.** The first real run that gets an output from a task version freezes its prompt. When the prompt in the task file no longer matches the one that ran, `fe run` (and `fe cost estimate`, and `--dry-run`) skips the task and names that run; the changed task needs a new version, or its old prompt back. A mock run or a failed call freezes nothing. Only the prompt is compared here: a changed inputs list or grading spec is not caught at run time.
 - **Reliability.** Retries with backoff on rate limits and server errors; a failed call writes a record with `error` set and never a silent gap.
 - **Batch mode.** Optional use of the batch API for large automated suites (cheaper, slower).
-- **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output; the runner stops when spend passes `max_run_usd`.
+- **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output. It also gives a worst case, in which every call uses all of `max_tokens` and the cache never helps. `fe run` refuses a real run whose worst case is over `max_run_usd`, before anything is sent, and saves both figures in `run.json`. During a run, the runner stops once spend reaches `max_run_usd`; the call that crosses the cap is not cut short. A failed call reports no usage but may still be billed, so it is counted at the estimated input tokens of its request (three characters per token), on top of any usage the API did report, and its record has `usage_estimated: true`. Output written before a failure is not known and is not counted.
 - **Mock client.** Deterministic fake responses keyed on prompt hash; used by all tests.
 
 ## 6. Grading

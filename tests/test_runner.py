@@ -37,7 +37,7 @@ SPEC_FIELDS = {
     "capability", "arm", "model_id_requested", "model_id_returned", "params", "tools",
     "system_prompt_id", "prompt_sha256", "inputs_sha256", "sample_index",
     "messages_sent_sha256", "response_text", "tool_calls", "stop_reason", "usage",
-    "cost_usd", "latency_s", "error",
+    "usage_estimated", "cost_usd", "latency_s", "error",
 }  # fmt: skip
 
 
@@ -202,6 +202,7 @@ def test_example_suite_runs_on_two_mock_models_with_every_spec_field(data):
             [],
         )
         assert record["cost_usd"] > 0 and record["latency_s"] >= 0
+        assert record["usage_estimated"] is False  # the usage is the client's own report
 
         # The request is stored alongside, and it is exactly what the hash covers.
         stored = json.loads(
@@ -235,7 +236,17 @@ def test_a_failed_call_writes_a_record_with_the_error_and_the_run_goes_on(data):
     assert len(failed) == 1 and failed[0] is records[1]
     assert failed[0].error == "MockError: simulated failure"
     assert failed[0].response_text is None and failed[0].model_id_returned is None
-    assert failed[0].cost_usd == 0 and summary.totals.errors == 1
+    assert summary.totals.errors == 1
+
+    # The failed request reported no usage. It is counted at its estimated input tokens,
+    # at the model's input price, and the record says the figure is an estimate.
+    tokens = approximate_tokens(seen[1])
+    assert tokens > 100 and failed[0].usage == Usage(input=tokens)
+    assert failed[0].model_id_requested == OPUS.id
+    assert failed[0].cost_usd == pytest.approx(tokens * 4 / 1e6)
+    assert [record.usage_estimated for record in records] == [False, True] + [False] * 12
+    assert summary.totals.cost_usd == pytest.approx(sum(r.cost_usd for r in records))
+    assert summary.totals.usage.input == sum(r.usage.input for r in records)
 
 
 def test_run_stops_at_the_cost_cap_and_lists_what_was_not_sent(data):
@@ -300,8 +311,26 @@ def test_partial_usage_from_a_failed_resume_is_still_recorded_and_priced(data):
         plan(data, models=[OPUS], n=1), FailsAfterSpending(), data, DEFAULTS, REGISTRY
     )
     record = read_run(data.results_dir, summary.run_id)[1][0]
-    assert record.error and record.usage.output == 500
-    assert record.cost_usd == pytest.approx((1000 * 4 + 500 * 20) / 1e6)
+    # What the API did report is kept, and the request that failed is added at its estimate.
+    tokens = approximate_tokens(plan(data, models=[OPUS], n=1).calls[0].request.payload)
+    assert record.error and record.usage_estimated
+    assert record.usage == Usage(input=1000 + tokens, output=500)
+    assert record.cost_usd == pytest.approx((1000 * 4 + 500 * 20 + tokens * 4) / 1e6)
+
+
+def test_failed_calls_count_toward_the_cost_cap(data):
+    made = plan(data, models=[OPUS], n=1)
+    one_failure = approximate_tokens(made.calls[0].request.payload) * 4 / 1e6
+    capped = DEFAULTS.model_copy(update={"max_run_usd": one_failure / 2})
+    client = MockClient(fail_when=lambda request: True)
+    summary = execute(
+        plan(data, models=[OPUS], n=1, defaults=capped), client, data, capped, REGISTRY
+    )
+    # Uncounted, three failures in a row would have ended the run as "aborted" instead.
+    assert summary.status == "stopped_at_cap" and len(client.requests) == 1
+    assert (summary.totals.calls_made, summary.totals.errors) == (1, 1)
+    assert summary.totals.cost_usd == pytest.approx(one_failure)
+    assert len(summary.not_run) == len(made.calls) - 1
 
 
 def test_private_task_outputs_are_refused_anywhere_but_the_data_repo_results(data, tmp_path):
@@ -543,6 +572,9 @@ def test_cli_mock_run_writes_records_under_the_data_repo(monkeypatch, data):
     )
     assert saved.config.estimated_usd == pytest.approx(priced.cost_usd)
     assert saved.config.estimated_usd > output_alone > 0
+    # So is the worst case, which is what a real run is checked against.
+    assert saved.config.worst_case_usd == pytest.approx(priced.worst_case_usd)
+    assert saved.config.worst_case_usd > saved.config.estimated_usd
 
 
 def test_cli_run_needs_a_data_directory_for_results(monkeypatch):
@@ -577,6 +609,68 @@ def test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap(monkeypatch, data
     assert result.exit_code == 1
     assert "over max_run_usd ($1.00). Nothing was sent." in result.output.replace("\n", " ")
     assert not data.results_dir.exists()
+
+
+def between_expected_and_worst(data: DataRepo, arguments: list[str]):
+    """Defaults whose cap the plan's expected cost is under and its worst case is over."""
+    models = [
+        REGISTRY.resolve(name) for name in arguments[arguments.index("--models") + 1].split(",")
+    ]
+    n = int(arguments[arguments.index("--n") + 1])
+    priced = estimate(
+        plan(data, models=models, n=n).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False
+    )
+    cap = (priced.cost_usd + priced.worst_case_usd) / 2
+    assert priced.cost_usd < cap < priced.worst_case_usd
+    return DEFAULTS.model_copy(update={"max_run_usd": cap}), priced
+
+
+def test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap(monkeypatch, data):
+    """Expected cost under the cap is not enough: the worst case has to fit as well."""
+    sent = []
+
+    class Recording(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def send(self, request: dict) -> ModelResponse:
+            sent.append(request)
+            return super().send(request)
+
+    arguments = ["run", "--models", "opus", "--n", "3"]
+    capped, priced = between_expected_and_worst(data, arguments)
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", Recording)
+    monkeypatch.setattr(cli, "load_defaults", lambda: capped)
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert (
+        f"the worst case of ${priced.worst_case_usd:,.2f} is over max_run_usd "
+        f"(${capped.max_run_usd:,.2f}). Nothing was sent."
+    ) in flat
+    assert f"Expected ${priced.cost_usd:,.2f}" in flat
+    assert sent == [] and not data.results_dir.exists()
+
+    # The same plan as a mock run spends nothing, so it is not held to the worst case.
+    mocked = CliRunner().invoke(app, [*arguments, "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+    assert "Nothing was sent" not in mocked.output and "9 of 9 calls made" in mocked.output
+
+
+def test_cli_cost_estimate_says_when_a_run_would_be_refused(monkeypatch, data):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    forbid_real_client(monkeypatch)
+    arguments = ["cost", "estimate", "--models", "opus", "--n", "3", "--offline"]
+    fits = CliRunner().invoke(app, arguments)
+    assert fits.exit_code == 0 and "would refuse" not in fits.output
+
+    capped, _ = between_expected_and_worst(data, arguments)
+    monkeypatch.setattr(cli, "load_defaults", lambda: capped)
+    over = CliRunner().invoke(app, arguments)
+    assert over.exit_code == 0, over.output
+    flat = " ".join(over.output.split())
+    assert "The worst case is over the cap, so `fe run` would refuse this plan" in flat
 
 
 def test_cli_real_run_under_the_cap_goes_ahead(monkeypatch, data):
