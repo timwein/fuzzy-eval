@@ -463,7 +463,8 @@ two can name different days.
 
 # Review fixes, part three: what an independent review found
 
-An independent reviewer read the first eleven commits of this branch and tried to break them.
+An independent reviewer read the first nine commits of this branch and tried to break them.
+The two forecast guards of part two came after and were not part of that review.
 It found nothing that blocks a merge, five things worth fixing, seven smaller ones, and seven
 behaviours that no test held in place. Each one was first reproduced with a failing test, then
 fixed or written down as a limit. One more fault turned up on the way (F12).
