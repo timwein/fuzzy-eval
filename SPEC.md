@@ -114,6 +114,8 @@ error (null or message)
 
 `results/runs/<run_id>/run.json` holds the run config (models, suites, arms, caps) and summary totals.
 
+A record is one line of JSON, ended by a line feed. Readers of this file and of the forecast record split on the line feed only: U+2028, U+2029 and U+0085 can sit unescaped inside a JSON string, and a model output may hold one.
+
 ### 4.4 Grades (`results/grades/<grading_id>.json`)
 
 ```
@@ -140,7 +142,8 @@ An outcome is recorded on or after `resolution_date`. `fe forecast resolve` refu
 - **Prompt caching** on the input block for long documents; it cuts cost on repeated samples and multiple models.
 - **Tools.** `none`: no tools offered. `search`: the API's web search tool. `search_code`: web search plus code execution. Tool settings come from the run, never from the model's choice.
 - **Samples.** Default 1 sample per task per model for side-by-side; `n` configurable for automated modules (default 3) to measure variance.
-- **Frozen prompts.** The first real run that gets an output from a task version freezes its prompt. When the prompt in the task file no longer matches the one that ran, `fe run` (and `fe cost estimate`, and `--dry-run`) skips the task and names that run; the changed task needs a new version, or its old prompt back. A mock run or a failed call freezes nothing. Only the prompt is compared here: a changed inputs list or grading spec is not caught at run time.
+- **Frozen prompts.** The first real run that gets an output from a task version freezes its prompt. When the prompt in the task file no longer matches the one that ran, `fe run` (and `fe cost estimate`, and `--dry-run`) skips the task and names that run; the changed task needs a new version, or its old prompt back. A mock run or a failed call freezes nothing. Only the prompt is compared here: a changed inputs list or grading spec is not caught at run time. Records are read from the directory their `run.json` is in, and the run is named as that directory is, so a renamed run directory still counts.
+- **Results that cannot be read.** A record cut off when a run was stopped, any other line that is not a record, a damaged `run.json`, and records left without a `run.json` are each reported by file, and by line where there is one. Every record that can be read is still used. A prompt frozen only by what was lost would go unnoticed, so `fe run` refuses a real run while there are any, before any model call; a dry run, a mock run and `fe cost estimate` go ahead and print the warning.
 - **Reliability.** Retries with backoff on rate limits and server errors; a failed call writes a record with `error` set and never a silent gap.
 - **Batch mode.** Optional use of the batch API for large automated suites (cheaper, slower).
 - **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output. It also gives a worst case, in which every call uses all of `max_tokens` and the cache never helps. `fe run` refuses a real run whose worst case is over `max_run_usd`, before any model call is made, and saves both figures in `run.json`. (Counting tokens for the estimate does send the requests to the API's token-counting endpoint, unless `--offline` or `--mock` is given.) During a run, the runner stops once spend reaches `max_run_usd`; the call that crosses the cap is not cut short. A failed call reports no usage but may still be billed, so it is counted at the estimated input tokens of its request (three characters per token), on top of any usage the API did report, and its record has `usage_estimated: true`. Output written before a failure is not known and is not counted.

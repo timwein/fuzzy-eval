@@ -9,7 +9,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +129,9 @@ class Plan:
     skipped: list[SkippedTask]
     #: In sending order: task, then model, then arm, then sample.
     calls: list[PlannedCall]
+    #: Earlier results that could not be read. A prompt they froze would go unnoticed, so a
+    #: real run must not start while there are any.
+    unreadable_results: list[str] = field(default_factory=list)
 
 
 def plan_run(
@@ -158,9 +161,9 @@ def plan_run(
 
     runnable, skipped = select_tasks(loaded, suite)
     try:
-        frozen = frozen_prompts(loaded.repo.results_dir)
+        frozen, unreadable = frozen_prompts(loaded.repo.results_dir)
     except DataPathError:
-        frozen = {}  # the examples inside this repository keep no results
+        frozen, unreadable = {}, []  # the examples inside this repository keep no results
     tasks: list[Task] = []
     drafts: list[_Draft] = []
     for task in runnable:
@@ -229,7 +232,7 @@ def plan_run(
             PlannedCall(draft.task, draft.model, draft.arm, draft.tools, sample, request)
             for sample in range(draft.samples)
         ]
-    return Plan(suite, list(models), list(arms), tools, n, tasks, skipped, calls)
+    return Plan(suite, list(models), list(arms), tools, n, tasks, skipped, calls, unreadable)
 
 
 def harness_git_sha() -> str:

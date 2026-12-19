@@ -16,7 +16,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from fuzzy_eval.config import ConfigError
-from fuzzy_eval.io.results import read_jsonl
+from fuzzy_eval.io.results import jsonl_lines, read_jsonl
 from fuzzy_eval.runner.context import sha256_text
 from fuzzy_eval.schemas.forecasts import Forecast
 from fuzzy_eval.schemas.runs import Arm, RunRecord, RunSummary
@@ -222,7 +222,7 @@ def resolve(
     if outcome not in (0, 1):
         raise ForecastError("the outcome must be 0 (it did not happen) or 1 (it happened)")
     path = forecasts_path(results_dir)
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines = jsonl_lines(path.read_text(encoding="utf-8")) if path.is_file() else []
     for index, line in enumerate(lines):
         if not line.strip():
             continue

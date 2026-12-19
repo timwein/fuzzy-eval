@@ -16,7 +16,7 @@ from fuzzy_eval import cli
 from fuzzy_eval.cli import app
 from fuzzy_eval.config import EXAMPLES_DIR, load_defaults, load_models
 from fuzzy_eval.io.data_repo import DataRepo
-from fuzzy_eval.io.results import read_run, run_dir
+from fuzzy_eval.io.results import ResultsError, read_run, run_dir
 from fuzzy_eval.runner.client import API_BASE_URL, AnthropicClient, ClientError, ModelResponse
 from fuzzy_eval.runner.context import canonical_json, request_sha256, sha256_text
 from fuzzy_eval.runner.cost import approximate_tokens, call_cost, estimate
@@ -414,6 +414,159 @@ def test_a_run_that_stopped_before_its_first_call_freezes_nothing(data):
     (run_dir(data.results_dir, summary.run_id) / "records.jsonl").unlink()
     edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
     assert not plan(data, n=1).skipped
+
+
+def real_run(data: DataRepo, client: MockClient | None = None):
+    """A run that counts as real, so its outputs freeze prompts. Nothing leaves the machine."""
+    return execute(plan(data, n=1), client or MockClient(), data, DEFAULTS, REGISTRY)
+
+
+def test_a_record_cut_off_mid_write_is_reported_and_the_rest_still_count(data):
+    """A run stopped while writing leaves half a line. It must not lock out every later plan."""
+    first = real_run(data)
+    records = run_dir(data.results_dir, first.run_id) / "records.jsonl"
+    whole = records.read_text(encoding="utf-8")
+    lines = whole.splitlines()
+    # Half a line, ending inside a two-byte character.
+    half = lines[0][: len(lines[0]) // 2].encode() + "\u00e9".encode()[:1]
+    records.write_bytes(whole.encode() + half)
+
+    made = plan(data, n=1)
+    (problem,) = made.unreadable_results
+    cut_off = len(lines) + 1
+    assert problem.startswith(f"{records}: line {cut_off} cannot be read as a record")
+    assert f"ends partway through line {cut_off}" in problem and "delete that line" in problem
+    assert not made.skipped and len(made.tasks) == 3
+
+    # The lines that can be read still freeze their prompts.
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX2"]
+    # Reading that one run for grading is still refused, and says why.
+    with pytest.raises(ResultsError, match="records.jsonl is not valid UTF-8"):
+        read_run(data.results_dir, first.run_id)
+
+
+def test_damaged_records_are_reported_by_line_and_the_others_are_used(data):
+    records = run_dir(data.results_dir, real_run(data).run_id) / "records.jsonl"
+    lines = records.read_text(encoding="utf-8").splitlines()
+    ex2 = [index for index, line in enumerate(lines) if json.loads(line)["task_id"] == "EX2"]
+    lines[ex2[0]] = "{not a record"
+    records.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == f"{records}: line {ex2[0] + 1} cannot be read as a record"
+
+    lines[ex2[1]] = lines[ex2[1]].replace('"task_version":1', '"task_version":"one"')
+    records.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == (
+        f"{records}: 2 lines cannot be read as records, the first at line {ex2[0] + 1}"
+    )
+    # Both of EX2's records are gone, so nothing shows that its prompt is frozen...
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    made = plan(data, n=1)
+    assert not made.skipped and len(made.unreadable_results) == 1
+    # ...while a task whose records can be read is still held to its prompt.
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX1"]
+
+
+def test_a_damaged_run_summary_is_reported_and_its_records_are_not_trusted(data):
+    path = run_dir(data.results_dir, real_run(data).run_id) / "run.json"
+    path.write_text(path.read_text(encoding="utf-8")[:60], encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == (
+        f"{path}: cannot be read as a run summary, so its records were not used: "
+        "it is not known whether that run was a mock"
+    )
+
+
+def test_records_left_without_their_run_summary_are_reported(data):
+    directory = run_dir(data.results_dir, real_run(data).run_id)
+    (directory / "run.json").unlink()
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem.startswith(f"{directory}: has records but no run.json")
+
+    # A directory with neither file is not a run, and one that is not a directory is ignored.
+    (directory / "records.jsonl").unlink()
+    (data.results_dir / "runs" / "notes.txt").write_text("not a run\n")
+    assert plan(data, n=1).unreadable_results == []
+
+
+def test_a_renamed_run_directory_still_freezes_its_prompts(data):
+    first = real_run(data)
+    run_dir(data.results_dir, first.run_id).rename(run_dir(data.results_dir, "kept-for-later"))
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    made = plan(data, n=1)
+    assert made.unreadable_results == []
+    (skipped,) = made.skipped
+    assert skipped.task_id == "EX2"
+    assert "its prompt has changed since run kept-for-later" in skipped.reasons[0]
+
+
+def test_an_output_with_unusual_line_breaks_is_read_back_whole(data):
+    """U+2028, U+2029 and U+0085 sit unescaped in a JSON string. Only a line feed ends a record."""
+    text = "First part.\u2028Second part.\u2029Third part.\x85Fourth part.\nLast line."
+
+    class Odd(MockClient):
+        def send(self, request: dict) -> ModelResponse:
+            response = super().send(request)
+            return ModelResponse(response.model, text, response.stop_reason, response.usage, [])
+
+    summary = real_run(data, Odd())
+    _, records = read_run(data.results_dir, summary.run_id)
+    assert len(records) == 6 and {record.response_text for record in records} == {text}
+    assert plan(data, n=1).unreadable_results == []
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX2"]
+
+
+def test_cli_refuses_a_real_run_while_earlier_results_cannot_be_read(monkeypatch, data):
+    sent = []
+
+    class Recording(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def send(self, request: dict) -> ModelResponse:
+            sent.append(request)
+            return super().send(request)
+
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    first = real_run(data)
+    records = run_dir(data.results_dir, first.run_id) / "records.jsonl"
+    with records.open("a", encoding="utf-8") as file:
+        file.write('{"run_id": "cut off he')
+    monkeypatch.setattr(cli, "AnthropicClient", Recording)
+    warning = "Some earlier results could not be read"
+    problem = f"{records}: line 7 cannot be read as a record"
+
+    real = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
+    assert real.exit_code == 1
+    flat = " ".join(real.output.split())
+    assert warning in flat and problem in flat
+    assert "so it cannot be told which prompts are frozen. No model call was made." in flat
+    assert sent == []
+    assert [path.name for path in (data.results_dir / "runs").iterdir()] == [first.run_id]
+
+    # Nothing is spent by these, so they go ahead and say what could not be read.
+    dry = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert warning in " ".join(dry.stderr.split()) and len(json.loads(dry.stdout)) == 3
+    priced = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku", "--offline"])
+    assert priced.exit_code == 0, priced.output
+    assert warning in " ".join(priced.output.split()) and problem in " ".join(priced.output.split())
+    mocked = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1", "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+    flat = " ".join(mocked.output.split())
+    assert warning in flat and "completed. 3 of 3 calls made" in flat
+    assert sent == []
+
+    # With the cut-off line deleted, as the message says, a real run goes ahead.
+    whole = records.read_text(encoding="utf-8")
+    records.write_text(whole[: whole.rindex("\n") + 1], encoding="utf-8")
+    again = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
+    assert again.exit_code == 0, again.output
+    assert warning not in again.output and len(sent) == 3
 
 
 def test_cli_names_the_run_that_froze_a_changed_prompt(monkeypatch, data):

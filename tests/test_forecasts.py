@@ -438,6 +438,25 @@ def test_resolving_twice_is_refused_and_an_unknown_id_is_an_error(fe, data):
         resolve(DataRepo(data.root / "empty").results_dir, "f-001", 1)
 
 
+def test_a_question_with_unusual_line_breaks_is_kept_whole(data):
+    """U+2028, U+2029 and U+0085 sit unescaped in a JSON string. Only a line feed ends a line."""
+    odd = "Does it hold?\u2028Second line\u2029third\x85end"
+    write(
+        data, [forecast(1, 0.9, None, resolution_date=TODAY), forecast(2, 0.6, None, question=odd)]
+    )
+    path = forecasts_path(data.results_dir)
+    before = path.read_bytes().split(b"\n")
+    assert [item.question for item in load(data.results_dir)] == ["Synthetic question 1?", odd]
+
+    resolve(data.results_dir, "f-001", 1, now=dt.datetime(2026, 12, 18, 12, tzinfo=UTC))
+    after = path.read_bytes().split(b"\n")
+    assert after[1:] == before[1:]  # the other line, byte for byte
+    assert [(item.question, item.resolved_outcome) for item in load(data.results_dir)] == [
+        ("Synthetic question 1?", 1),
+        (odd, None),
+    ]
+
+
 def test_resolving_one_forecast_leaves_every_other_line_as_it_was(data):
     path = forecasts_path(data.results_dir)
     path.parent.mkdir(parents=True)

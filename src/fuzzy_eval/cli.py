@@ -301,6 +301,13 @@ def make_plan(
         for item in plan.skipped:
             reasons = "; ".join(item.reasons)
             typer.echo(f"  {item.task_id} v{item.task_version}: {reasons}", err=True)
+    if plan.unreadable_results:
+        typer.echo(
+            "Some earlier results could not be read, so a prompt they froze may go unnoticed:",
+            err=True,
+        )
+        for problem in plan.unreadable_results:
+            typer.echo(f"  {problem}", err=True)
     return plan, defaults, registry
 
 
@@ -438,6 +445,14 @@ def run(
             entry["samples"] += 1
         typer.echo(json.dumps(list(requests.values()), indent=2, ensure_ascii=False))
         return
+
+    if not mock and plan.unreadable_results:
+        # A dry run, a mock run and an estimate spend nothing, so they only warn. A real run
+        # could send a changed prompt under a version that has already run.
+        raise fail(
+            "earlier results could not be read (listed above), so it cannot be told which "
+            "prompts are frozen. No model call was made. Fix those files, then run again."
+        )
 
     try:
         results_dir = repo.results_dir
