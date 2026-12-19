@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Annotated, Literal
@@ -86,6 +87,18 @@ def fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
+def pre_push_input() -> str:
+    """What git gives a pre-push hook on standard input: a line for each branch or tag."""
+    if sys.stdin.isatty():
+        # Typed by hand, the command would wait for lines that never come.
+        raise fail(
+            "--push reads what git gives a pre-push hook on standard input; it is run by that hook",
+            code=2,
+        )
+    # A name git allows need not be text in any encoding.
+    return sys.stdin.buffer.read().decode("utf-8", errors="replace")
+
+
 def shown(text: str) -> str:
     """Text as it can be printed. A file name need not be text in any encoding either."""
     return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
@@ -153,6 +166,16 @@ def privacy_check(
             help="Check a commit message file instead of the files, as the commit-msg hook does.",
         ),
     ] = None,
+    push: Annotated[
+        str | None,
+        typer.Option(
+            "--push",
+            metavar="REMOTE",
+            help="Check every commit a push to this remote (its address or its name) would "
+            "send, as the pre-push hook does. What git gives that hook is read from standard "
+            "input.",
+        ),
+    ] = None,
     require_data: Annotated[
         bool,
         typer.Option(
@@ -164,13 +187,16 @@ def privacy_check(
     install_hook: Annotated[
         bool,
         typer.Option(
-            "--install-hook", help="Install the check as the pre-commit and commit-msg hooks."
+            "--install-hook",
+            help="Install the check as the pre-commit, commit-msg and pre-push hooks.",
         ),
     ] = False,
 ) -> None:
-    """Fail if this repo, or a commit message, holds private paths, IDs or denylisted terms."""
-    if staged and message is not None:
-        raise fail("--staged and --message check different things; give one of them", code=2)
+    """Fail if this repo, a commit message or a push holds private paths, IDs or terms."""
+    if sum((staged, message is not None, push is not None)) > 1:
+        raise fail(
+            "--staged, --message and --push check different things; give one of them", code=2
+        )
     try:
         if install_hook:
             for hook in privacy.install_hooks(REPO_ROOT):
@@ -199,6 +225,14 @@ def privacy_check(
             if any(finding.line in git_wrote for finding in findings):
                 advice.append(privacy.GIT_WROTE_ADVICE)
             scope = "the commit message"
+        elif push is not None:
+            sent = privacy.check_push(REPO_ROOT, terms, push, pre_push_input())
+            findings = sent.findings
+            if findings:
+                advice.append(privacy.PUSH_ADVICE)
+                if sent.not_fetched:
+                    advice.append(privacy.NOT_FETCHED_ADVICE)
+            scope = f"{count(sent.commits, 'commit')} to push"
         else:
             findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
             scope = count(checked, "staged file" if staged else "file")

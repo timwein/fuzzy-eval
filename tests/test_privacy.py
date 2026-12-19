@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import stat
@@ -9,10 +10,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from conftest import git
-from fuzzy_eval import privacy
+from fuzzy_eval import cli, privacy
 from fuzzy_eval.cli import app
 from fuzzy_eval.config import REPO_ROOT
 
@@ -339,10 +341,11 @@ def test_staged_mode_checks_only_what_is_about_to_be_committed(git_repo, terms):
 
 def test_hooks_install_and_one_that_is_not_ours_is_left_alone(git_repo):
     hooks = privacy.install_hooks(git_repo)
-    pre_commit, commit_msg = hooks
+    pre_commit, commit_msg, pre_push = hooks
     assert [hook.relative_to(git_repo / ".git" / "hooks").name for hook in hooks] == [
         "pre-commit",
         "commit-msg",
+        "pre-push",
     ]
     for hook in hooks:
         assert privacy.HOOK_MARKER in hook.read_text()
@@ -350,16 +353,18 @@ def test_hooks_install_and_one_that_is_not_ours_is_left_alone(git_repo):
     assert privacy.install_hooks(git_repo) == hooks  # reinstalling is fine
 
     pre_commit.write_text("#!/bin/sh\necho someone else's hook\n")
+    pre_push.write_text("#!/bin/sh\necho someone else's hook too\n")
     commit_msg.unlink()
     with pytest.raises(
         privacy.PrivacyError,
         match=(
             r"pre-commit already exists.*`uv run fe privacy-check --require-data --staged`"
-            r".*by hand \(installed: commit-msg\)"
+            r".*by hand; .*pre-push already exists.*--require-data --push \"\$2\"`.*by hand, "
+            r"before anything that reads its standard input \(installed: commit-msg\)"
         ),
     ):
         privacy.install_hooks(git_repo)
-    assert "someone else" in pre_commit.read_text()
+    assert "someone else" in pre_commit.read_text() and "someone else" in pre_push.read_text()
     assert privacy.HOOK_MARKER in commit_msg.read_text()  # the hook that could go in, did
 
 
@@ -378,6 +383,7 @@ def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
     """A stand-in `uv` that logs each call, keeps what it was handed, and exits as told.
 
     Returns the environment to commit with, the log of calls and the copy of the message.
+    What a push check was given on standard input is kept at `env["UV_PUSHED"]`.
     """
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -390,6 +396,9 @@ def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
         "    for last; do :; done\n"
         '    cat "$last" > "$UV_MESSAGE"\n'
         '    exit "$UV_MESSAGE_EXIT" ;;\n'
+        "*--push*)\n"
+        '    cat > "$UV_PUSHED"\n'
+        '    exit "$UV_PUSH_EXIT" ;;\n'
         "esac\n"
         'exit "$UV_STAGED_EXIT"\n'
     )
@@ -400,8 +409,10 @@ def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
         "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
         "UV_CALLS": str(calls),
         "UV_MESSAGE": str(message),
+        "UV_PUSHED": str(tmp_path / "uv-pushed"),
         "UV_STAGED_EXIT": "0",
         "UV_MESSAGE_EXIT": "0",
+        "UV_PUSH_EXIT": "0",
     }
     return env, calls, message
 
@@ -425,7 +436,12 @@ CHECK = ["run", "--quiet", "fe", "privacy-check"]
 STAGED_CALL = [*CHECK, "--staged"]
 #: What a harness with every check says about itself, as the hooks look for it.
 EVERY_MARKER = "".join(
-    f"# {marker}\n" for marker in (privacy.MESSAGE_CHECK_MARKER, privacy.REQUIRE_DATA_MARKER)
+    f"# {marker}\n"
+    for marker in (
+        privacy.MESSAGE_CHECK_MARKER,
+        privacy.REQUIRE_DATA_MARKER,
+        privacy.PUSH_CHECK_MARKER,
+    )
 )
 
 
@@ -450,9 +466,8 @@ def test_hooks_block_when_a_tool_they_need_is_missing(git_repo, tmp_path, missin
             text=True,
         )
         assert result.returncode == 1, (hook.name, result.stderr)
-        assert f"{missing} was not found, so the check could not run. Commit blocked." in (
-            result.stderr
-        )
+        blocked = "Push blocked." if hook.name == "pre-push" else "Commit blocked."
+        assert f"{missing} was not found, so the check could not run. {blocked}" in result.stderr
 
 
 def test_pre_commit_hook_blocks_the_commit_when_the_check_fails(git_repo, tmp_path):
@@ -515,6 +530,428 @@ def test_hooks_block_a_commit_when_git_was_started_outside_the_working_tree(git_
     assert "git was not started from a working tree of this repository" in blocked.stderr
     assert "Commit blocked." in blocked.stderr
     assert calls.read_text() == made  # the check itself was never reached
+
+
+def with_remote(repo: Path, tmp_path: Path) -> Path:
+    """Give the repo a remote named origin, and return where it is."""
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    return remote
+
+
+@pytest.fixture
+def pushing(git_repo: Path, tmp_path: Path) -> Path:
+    """The repo with a remote named origin that already has its first commit."""
+    with_remote(git_repo, tmp_path)
+    save(git_repo, "Start", {"notes.md": "Nothing private here.\n"})
+    git(git_repo, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    return git_repo
+
+
+def save(repo: Path, message: str, files: dict[str, str | None]) -> str:
+    """Commit these files (None deletes one) and return the commit's short name."""
+    for name, text in files.items():
+        if text is None:
+            (repo / name).unlink()
+        else:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
+    return git(repo, "rev-parse", "--short=7", "HEAD").strip()
+
+
+def save_index(repo: Path, message: str) -> str:
+    """Commit what is staged, as it is, and return the commit's short name."""
+    git(repo, "commit", "--quiet", "-m", message)
+    return git(repo, "rev-parse", "--short=7", "HEAD").strip()
+
+
+def push_from_elsewhere(tmp_path: Path) -> None:
+    """Add a commit to the remote's main branch from another clone of it."""
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", "--branch", "main", str(tmp_path / "remote.git"), str(other))
+    save(other, "Work from elsewhere", {"elsewhere.md": "e\n"})
+    git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+
+
+ZERO = "0" * 40
+
+
+def sending(repo: Path, to: str = "refs/heads/topic", what: str = "HEAD", has: str = ZERO) -> str:
+    """The line git gives a pre-push hook for one branch or tag."""
+    return f"{what} {git(repo, 'rev-parse', what).strip()} {to} {has}\n"
+
+
+def pushed(
+    repo: Path, terms: privacy.PrivateTerms, lines: str, remote: str = "origin"
+) -> tuple[list[tuple[str, int | None, str]], int]:
+    sent = privacy.check_push(repo, terms, remote, lines)
+    return [(f.path, f.line, f.rule) for f in sent.findings], sent.commits
+
+
+def test_push_reads_every_commit_the_remote_lacks(pushing, terms):
+    """A later commit that removes the text does not take it out of what is sent."""
+    save(pushing, "Add a draft", {"draft.md": "line one\n"})
+    leak = save(pushing, "Fill in the draft", {"draft.md": f"line one\nWe met {TERM}.\n"})
+    save(pushing, "Trim the draft", {"draft.md": "line one\n"})
+    assert pushed(pushing, terms, sending(pushing)) == ([(f"{leak}:draft.md", 2, "denylist")], 3)
+
+
+def test_push_does_not_read_again_what_the_remote_has(git_repo, tmp_path, terms):
+    with_remote(git_repo, tmp_path)
+    save(git_repo, "Start", {"old.md": f"About {TERM}.\n"})
+    git(git_repo, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    save(git_repo, "Add notes", {"notes.md": "Nothing private here.\n"})
+    assert pushed(git_repo, terms, sending(git_repo)) == ([], 1)
+
+
+def test_push_reads_the_first_commit_of_a_repository(git_repo, tmp_path, terms):
+    with_remote(git_repo, tmp_path)
+    made = save(git_repo, "Start", {"a.md": f"About {TERM}.\n"})
+    assert pushed(git_repo, terms, sending(git_repo)) == ([(f"{made}:a.md", 1, "denylist")], 1)
+
+
+def test_push_reads_only_the_name_of_a_submodule(pushing, terms):
+    head = git(pushing, "rev-parse", "HEAD").strip()
+    for name in ("vendored", "quuxley"):
+        git(pushing, "update-index", "--add", "--cacheinfo", f"160000,{head},{name}")
+    # One of them is marked to be left out when git compares commits. It is sent all the same.
+    (pushing / ".gitmodules").write_text(
+        '[submodule "one"]\n\tpath = quuxley\n\turl = ./one\n\tignore = all\n'
+    )
+    git(pushing, "add", ".gitmodules")
+    made = save_index(pushing, "Add two submodules")
+    found = [(f"{made}:.gitmodules", 2, "denylist"), (f"{made}:quuxley", None, "denylist")]
+    assert pushed(pushing, terms, sending(pushing)) == (found, 1)
+
+
+def test_push_refuses_a_tag_that_points_at_a_file_or_a_folder(pushing, terms):
+    """git sends such a tag, and it holds no commit to read. Unread is not the same as clean."""
+    file, folder = (
+        git(pushing, "rev-parse", name).strip() for name in ("HEAD:notes.md", "HEAD^{tree}")
+    )
+    git(pushing, "tag", "a-file", file)
+    git(pushing, "tag", "-a", "a-folder", "-m", "A folder", folder)
+    for tag, kind in (("a-file", "blob"), ("a-folder", "tree")):
+        line = sending(pushing, to=f"refs/tags/{tag}", what=f"refs/tags/{tag}")
+        with pytest.raises(privacy.PrivacyError, match=f"refs/tags/{tag} points at a {kind}"):
+            privacy.check_push(pushing, terms, "origin", line)
+
+
+def test_push_reads_commit_messages(pushing, terms):
+    made = save(pushing, f"Tidy the loader\n\nFor {TERM}.", {"a.md": "a\n"})
+    found = [(f"{made} commit message", 3, "denylist")]
+    assert pushed(pushing, terms, sending(pushing)) == (found, 1)
+
+
+def test_push_reads_file_names_and_the_rules_that_need_no_private_data(pushing, terms):
+    made = save(pushing, "Add a note", {"zorblatt-industries.md": "a\n"})
+    found, _ = pushed(pushing, terms, sending(pushing))
+    assert found == [(f"{made}:zorblatt-industries.md", None, "denylist")]
+
+    (pushing / "results").mkdir()
+    (pushing / "results" / "out.json").write_text("{}\n")
+    (pushing / ".env").write_text("KEY=value\n")
+    git(pushing, "add", "-f", "results/out.json", ".env")
+    kept = save_index(pushing, "Keep an output")
+    found, commits = pushed(pushing, privacy.PrivateTerms(), sending(pushing))
+    assert commits == 2 and found == [
+        (f"{kept}:.env", None, "env-file"),
+        (f"{kept}:results/out.json", None, "results-path"),
+    ]
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/quuxley-work", "refs/tags/ZQ7-old"])
+def test_push_reads_the_name_of_the_branch_or_tag(pushing, terms, ref):
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    findings = privacy.check_push(pushing, terms, "origin", sending(pushing, to=ref)).findings
+    assert [(f.path, f.line) for f in findings] == [(ref, None)]
+    assert findings[0].detail.endswith("(in the name of the branch or tag)")
+
+
+def test_push_reads_the_message_of_an_annotated_tag(pushing, terms):
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    git(pushing, "tag", "-a", "v1", "-m", f"First cut\n\nFor {TERM}.")
+    line = sending(pushing, to="refs/tags/v1", what="refs/tags/v1")
+    assert pushed(pushing, terms, line) == ([("tag v1 message", 3, "denylist")], 1)
+
+
+def test_push_that_deletes_a_branch_reads_nothing(pushing, terms):
+    head = git(pushing, "rev-parse", "HEAD").strip()
+    line = f"(delete) {ZERO} refs/heads/quuxley-work {head}\n"
+    assert pushed(pushing, terms, line) == ([], 0)
+
+
+def test_push_reads_what_a_merge_itself_adds(pushing, terms):
+    start = git(pushing, "rev-parse", "HEAD").strip()
+    save(pushing, "One side", {"notes.md": "one side\n"})
+    git(pushing, "checkout", "--quiet", "-b", "other", start)
+    save(pushing, "Other side", {"notes.md": "other side\n"})
+    merge = subprocess.run(["git", "-C", str(pushing), "merge", "-"], capture_output=True)
+    assert merge.returncode != 0  # the two sides conflict
+    merged = save(pushing, "Merge the two sides", {"notes.md": f"both sides, and {TERM}\n"})
+    assert len(git(pushing, "log", "-1", "--format=%P").split()) == 2
+    assert pushed(pushing, terms, sending(pushing)) == ([(f"{merged}:notes.md", 1, "denylist")], 3)
+
+
+def test_push_does_not_report_what_a_merge_only_carries(git_repo, tmp_path, terms):
+    with_remote(git_repo, tmp_path)
+    save(git_repo, "Start", {"a.md": "a\n"})
+    start = git(git_repo, "rev-parse", "HEAD").strip()
+    save(git_repo, "Already sent", {"old.md": f"About {TERM}.\n"})
+    git(git_repo, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    git(git_repo, "checkout", "--quiet", "-b", "side", start)
+    save(git_repo, "Side work", {"side.md": "side\n"})
+    git(git_repo, "merge", "--quiet", "--no-ff", "-m", "Merge what was sent", "-")
+    assert (git_repo / "old.md").is_file()
+    assert pushed(git_repo, terms, sending(git_repo)) == ([], 2)
+
+
+def test_push_asks_the_remote_what_it_has(pushing, tmp_path, terms):
+    """What was fetched before is a copy that goes stale, so the remote itself is asked."""
+    leak = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
+    git(pushing, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    save(pushing, "More work", {"b.md": "b\n"})
+    line = sending(pushing, to="refs/heads/main")
+    assert pushed(pushing, terms, line) == ([], 1)
+
+    # The branch is moved back on the remote, from somewhere else, and nothing is fetched here:
+    # `origin/main` still names the commit, and a push would put it back.
+    remote = tmp_path / "remote.git"
+    git(remote, "update-ref", "refs/heads/main", git(pushing, "rev-parse", "HEAD~2").strip())
+    found = [(f"{leak}:a.md", 1, "denylist")]
+    assert pushed(pushing, terms, line) == (found, 2)
+
+    # The remote's name is pointed at a new, empty repository.
+    empty = tmp_path / "empty.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(empty))
+    git(pushing, "remote", "set-url", "origin", str(empty))
+    assert pushed(pushing, terms, line) == (found, 3)
+
+
+def test_push_to_an_address_is_checked_like_a_push_to_a_name(pushing, tmp_path, terms):
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    address = str(tmp_path / "remote.git")
+    assert pushed(pushing, terms, sending(pushing), remote=address) == ([], 1)
+
+
+def test_push_reads_all_of_the_history_when_the_remote_holds_commits_not_fetched_here(
+    pushing, tmp_path, terms
+):
+    """What an unknown commit holds cannot be ruled out, so nothing is: reading more is safe."""
+    push_from_elsewhere(tmp_path)
+    made = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
+    found = [(f"{made}:a.md", 1, "denylist")]
+
+    sent = privacy.check_push(pushing, terms, "origin", sending(pushing))
+    assert (sent.commits, sent.not_fetched) == (2, 1)
+    assert [(f.path, f.line, f.rule) for f in sent.findings] == found
+
+    git(pushing, "fetch", "--quiet", "origin")
+    sent = privacy.check_push(pushing, terms, "origin", sending(pushing))
+    assert (sent.commits, sent.not_fetched) == (1, 0)
+    assert [(f.path, f.line, f.rule) for f in sent.findings] == found
+
+
+def test_push_stops_when_the_remote_cannot_be_asked(pushing, tmp_path, terms):
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    nowhere = str(tmp_path / "nowhere.git")
+    with pytest.raises(privacy.PrivacyError, match="could not ask the remote what it has"):
+        privacy.check_push(pushing, terms, nowhere, sending(pushing))
+    # An address can carry a password. What is said about the failure does not.
+    with pytest.raises(privacy.PrivacyError) as stopped:
+        privacy.check_push(pushing, terms, f"file://me:s3cret@{nowhere}", sending(pushing))
+    assert "could not ask the remote" in str(stopped.value) and "nowhere.git" in str(stopped.value)
+    assert "s3cret" not in str(stopped.value)
+    # A push that sends nothing asks nothing.
+    assert pushed(pushing, terms, f"(delete) {ZERO} refs/heads/x {ZERO}\n", remote=nowhere) == (
+        [],
+        0,
+    )
+
+
+def test_an_address_is_shown_without_its_password():
+    said = "fatal: unable to access 'https://me:s3cret@example.invalid/x.git/': no"
+    assert privacy.without_credentials(said) == (
+        "fatal: unable to access 'https://example.invalid/x.git/': no"
+    )
+
+
+def test_push_reads_every_branch_and_tag_sent_at_once(pushing, terms):
+    start = git(pushing, "rev-parse", "HEAD").strip()
+    leak = save(pushing, "One branch", {"one.md": f"About {TERM}.\n"})
+    first = sending(pushing, to="refs/heads/one")
+    git(pushing, "checkout", "--quiet", "-b", "two", start)
+    save(pushing, "Another branch", {"two.md": "two\n"})
+    lines = first + sending(pushing, to="refs/heads/two")
+    assert pushed(pushing, terms, lines) == ([(f"{leak}:one.md", 1, "denylist")], 2)
+
+
+def test_push_reads_a_commit_that_git_was_told_to_replace(pushing, terms):
+    """`git replace` changes what git shows here. The push still sends the commit itself."""
+    start = git(pushing, "rev-parse", "HEAD").strip()
+    leak = save(pushing, f"Notes for {TERM}", {"a.md": f"About {TERM}.\n"})
+    sent = git(pushing, "rev-parse", "HEAD").strip()
+    git(pushing, "checkout", "--quiet", "--detach", start)
+    save(pushing, "Notes", {"a.md": "About nothing.\n"})
+    git(pushing, "replace", sent, "HEAD")
+    line = f"HEAD {sent} refs/heads/topic {ZERO}\n"
+    found = [(f"{leak} commit message", 1, "denylist"), (f"{leak}:a.md", 1, "denylist")]
+    assert pushed(pushing, terms, line) == (found, 1)
+
+
+def test_push_reads_a_source_written_with_spaces(pushing, terms):
+    """git passes on the source as it was typed, and `HEAD^{/Add notes}` is a source."""
+    made = save(pushing, "Add notes", {"a.md": f"About {TERM}.\n"})
+    line = sending(pushing, what="HEAD^{/Add notes}")
+    assert line.startswith("HEAD^{/Add notes} ")
+    assert pushed(pushing, terms, line) == ([(f"{made}:a.md", 1, "denylist")], 1)
+
+
+def test_push_reads_who_wrote_a_commit(monkeypatch, pushing, terms):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Quuxley")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "someone@zorblatt-industries.example")
+    made = save(pushing, "Add notes", {"a.md": "a\n"})
+    found = [
+        (f"{made} commit author", None, "denylist"),
+        (f"{made} commit committer", None, "denylist"),
+    ]
+    assert pushed(pushing, terms, sending(pushing)) == (found, 1)
+
+
+def test_push_reads_the_name_inside_a_tag_and_a_tag_inside_a_tag(pushing, terms):
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    git(pushing, "tag", "-a", "quuxley-v1", "-m", "First cut")
+    # Renamed after its name was found. The tag itself still carries the old name.
+    git(pushing, "tag", "release-v1", "quuxley-v1")
+    git(pushing, "tag", "-d", "quuxley-v1")
+    line = sending(pushing, to="refs/tags/release-v1", what="refs/tags/release-v1")
+    found = [("tag release-v1 name inside the tag", None, "denylist")]
+    assert pushed(pushing, terms, line) == (found, 1)
+
+    git(pushing, "tag", "-a", "inner", "-m", f"For {TERM}.")
+    git(pushing, "tag", "-a", "outer", "-m", "Points at a tag", "inner")
+    line = sending(pushing, to="refs/tags/outer", what="refs/tags/outer")
+    found = [("tag outer's inner tag message", 1, "denylist")]
+    assert pushed(pushing, terms, line) == (found, 1)
+
+
+def test_push_reads_a_signed_tag_that_a_merge_carries(pushing, terms):
+    """Merging a signed tag copies the tag, its name and its message, into the merge commit."""
+    head = git(pushing, "rev-parse", "HEAD").strip()
+    tree = git(pushing, "rev-parse", "HEAD^{tree}").strip()
+    who = "Test <test@example.invalid> 0 +0000"
+    raw = (
+        f"tree {tree}\nparent {head}\nauthor {who}\ncommitter {who}\n"
+        f"mergetag object {head}\n type commit\n tag quuxley-done\n tagger {who}\n \n"
+        f" Signed off for {TERM}\n"
+        # The letters of a signature are not words. `ZQ7` and `RX9` here are no finding.
+        " -----BEGIN SSH SIGNATURE-----\n ZQ7/RX9+\n -----END SSH SIGNATURE-----\n"
+        "\nMerge the side work\n"
+    )
+    made = subprocess.run(
+        ["git", "-C", str(pushing), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=raw,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    found = [
+        (f"{made[:7]} commit merged tag message", 1, "denylist"),
+        (f"{made[:7]} commit merged tag name inside the tag", None, "denylist"),
+    ]
+    assert pushed(pushing, terms, f"HEAD {made} refs/heads/topic {ZERO}\n") == (found, 1)
+
+
+def test_push_reads_a_commit_that_deletes_a_file_and_a_file_that_is_not_text(pushing, terms):
+    save(pushing, "Drop the notes", {"notes.md": None})
+    (pushing / "blob.bin").write_bytes(b"\xff\xfe\x00" + TERM.encode() + b"\x00\xff")
+    made = save(pushing, "Add a binary file", {})
+    assert pushed(pushing, terms, sending(pushing)) == ([(f"{made}:blob.bin", 1, "denylist")], 2)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"HEAD {ZERO} refs/heads/topic",
+        f"HEAD {ZERO} refs/heads/topic {ZERO} more",
+        f"HEAD --all refs/heads/topic {ZERO}",
+        f"HEAD {ZERO[:-1]} refs/heads/topic {ZERO}",
+        f"HEAD {ZERO} refs/heads/topic {ZERO[:-1]}",
+    ],
+)
+def test_push_stops_on_a_line_it_cannot_read(pushing, terms, line):
+    with pytest.raises(privacy.PrivacyError, match="cannot be read"):
+        privacy.check_push(pushing, terms, "origin", line + "\n")
+
+
+def test_pre_push_hook_hands_over_what_is_pushed_and_blocks_when_the_check_fails(pushing, tmp_path):
+    privacy.install_hooks(pushing)
+    harness_stand_in(pushing, EVERY_MARKER)
+    env, calls, _ = fake_uv(tmp_path)
+    assert commit(pushing, env) == 0
+    head = git(pushing, "rev-parse", "HEAD").strip()
+    push = ["git", "-C", str(pushing), "push", "--quiet", "origin", "HEAD:refs/heads/topic"]
+
+    blocked = subprocess.run(push, env={**env, "UV_PUSH_EXIT": "1"}, capture_output=True)
+    assert blocked.returncode != 0
+    assert git(pushing, "ls-remote", "origin", "refs/heads/topic") == ""
+    last_call = calls.read_text().splitlines()[-1].split()
+    # The address the push goes to, which is not always where the remote's name fetches from.
+    assert last_call == [*CHECK, "--require-data", "--push", str(tmp_path / "remote.git")]
+    assert Path(env["UV_PUSHED"]).read_text() == f"HEAD {head} refs/heads/topic {ZERO}\n"
+
+    assert subprocess.run(push, env=env, capture_output=True).returncode == 0
+    assert head in git(pushing, "ls-remote", "origin", "refs/heads/topic")
+
+
+def test_hooks_block_a_push_when_git_was_started_outside_the_working_tree(pushing, tmp_path):
+    """Given only `--git-dir`, git takes the directory it was started in for the checkout."""
+    privacy.install_hooks(pushing)
+    harness_stand_in(pushing, EVERY_MARKER)
+    env, calls, _ = fake_uv(tmp_path)
+    assert commit(pushing, env) == 0
+    made = calls.read_text()
+    # An empty directory, and the top of another repository: neither has the harness, and
+    # neither is where this repository's files are.
+    empty, another = tmp_path / "empty", tmp_path / "another"
+    empty.mkdir()
+    git(tmp_path, "init", "--quiet", str(another))
+    push = ["git", f"--git-dir={pushing / '.git'}", "push", "--quiet", "origin"]
+    for elsewhere in (empty, another):
+        blocked = subprocess.run(
+            [*push, "HEAD:refs/heads/topic"], cwd=elsewhere, env=env, capture_output=True, text=True
+        )
+        assert blocked.returncode != 0, elsewhere.name
+        assert "git was not started from a working tree of this repository" in blocked.stderr
+        assert "Push blocked." in blocked.stderr
+    assert calls.read_text() == made  # the check itself was never reached
+    assert git(pushing, "ls-remote", "origin", "refs/heads/topic") == ""
+
+
+def test_pre_push_hook_does_nothing_where_no_harness_can_check_a_push(pushing, tmp_path):
+    privacy.install_hooks(pushing)
+    env, calls, _ = fake_uv(tmp_path)
+    refuse = {**env, "UV_PUSH_EXIT": "1"}
+    push = ["git", "-C", str(pushing), "push", "--quiet", "origin"]
+
+    # No harness at all: nothing to run.
+    assert subprocess.run([*push, "HEAD:refs/heads/one"], env=refuse).returncode == 0
+    assert not calls.exists()
+    # A harness from before pushes were checked: the commit hooks run, the push hook does not.
+    harness_stand_in(pushing, f"# {privacy.MESSAGE_CHECK_MARKER}\n")
+    assert commit(pushing, env) == 0
+    made = calls.read_text()
+    assert subprocess.run([*push, "HEAD:refs/heads/two"], env=refuse).returncode == 0
+    assert calls.read_text() == made
+    # The same from a second working tree of the repository, which shares the hooks.
+    second = pushing.parent / "second"
+    git(pushing, "worktree", "add", "--quiet", "--detach", str(second))
+    pushed_from = ["git", "-C", str(second), "push", "--quiet", "origin", "HEAD:refs/heads/three"]
+    assert subprocess.run(pushed_from, env=refuse).returncode == 0
+    assert calls.read_text() == made
 
 
 def test_commit_message_is_checked_and_the_line_is_named(terms, data_dir):
@@ -606,12 +1043,19 @@ def test_cli_message_check_fails_clearly_on_a_missing_file_or_mixed_options(tmp_
     missing = CliRunner().invoke(app, ["privacy-check", "--message", str(tmp_path / "nowhere")])
     assert missing.exit_code == 2
     assert "cannot read the commit message" in missing.output
-    both = CliRunner().invoke(app, ["privacy-check", "--staged", "--message", str(tmp_path)])
-    assert both.exit_code == 2
-    assert "give one of them" in both.output
+    for pair in (
+        ["--staged", "--message", str(tmp_path)],
+        ["--staged", "--push", "origin"],
+        ["--message", str(tmp_path), "--push", "origin"],
+    ):
+        both = CliRunner().invoke(app, ["privacy-check", *pair])
+        assert both.exit_code == 2, pair
+        assert "give one of them" in both.output
 
 
-@pytest.mark.parametrize("mode", [[], ["--staged"], ["--message", "MESSAGE"]], ids=str)
+@pytest.mark.parametrize(
+    "mode", [[], ["--staged"], ["--message", "MESSAGE"], ["--push", "origin"]], ids=str
+)
 def test_cli_require_data_refuses_to_check_without_a_data_directory(tmp_path, mode):
     """What the hooks ask for: a check that cannot look for private names must not pass."""
     message = tmp_path / "COMMIT_EDITMSG"
@@ -638,11 +1082,84 @@ def test_cli_require_data_changes_nothing_when_there_is_a_data_directory(
     assert found.exit_code == 1 and "notes.md:1: denylist" in found.output
 
 
+def test_cli_checks_a_push(monkeypatch, pushing, data_dir, tmp_path):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
+    monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", pushing)
+    check = ["privacy-check", "--push", "origin"]
+    save(pushing, "Add notes", {"a.md": "a\n"})
+    clean = CliRunner().invoke(app, check, input=sending(pushing))
+    assert clean.exit_code == 0, clean.output
+    assert "privacy-check passed: 1 commit to push, no findings" in clean.output
+
+    leak = save(pushing, "Add more", {"b.md": f"For {TERM}.\n"})
+    save(pushing, "Take it out again", {"b.md": "b\n"})
+    found = CliRunner().invoke(app, check, input=sending(pushing))
+    assert found.exit_code == 1
+    flat = " ".join(found.output.split())
+    assert f"{leak}:b.md:1: denylist: {TERM}" in flat
+    assert "privacy-check FAILED: 1 finding in 3 commits to push" in flat
+    # Taking the text out in a later commit, as here, is not a fix. The output says what is,
+    # for a commit and for the other things a finding can be in.
+    assert "A later commit that removes the text does not" in flat and "git rebase -i" in flat
+    assert "by making the tag again" in flat and "by pushing under another name" in flat
+    assert "has not fetched" not in flat
+
+    # While the remote holds a commit that was never fetched here, the output says what to do.
+    push_from_elsewhere(tmp_path)
+    found = CliRunner().invoke(app, check, input=sending(pushing))
+    flat = " ".join(found.output.split())
+    assert "privacy-check FAILED: 1 finding in 4 commits to push" in flat
+    assert "holds commits this repository has not fetched" in flat and "Run `git fetch`" in flat
+    # No finding, no advice: the commit with the text is taken off the branch.
+    git(pushing, "reset", "--quiet", "--hard", f"{leak}~1")
+    clean = CliRunner().invoke(app, check, input=sending(pushing))
+    assert clean.exit_code == 0 and "has not fetched" not in clean.output
+
+    garbled = CliRunner().invoke(app, check, input="not what git sends\n")
+    assert garbled.exit_code == 2 and "cannot be read" in garbled.output
+
+
+def test_cli_push_check_run_by_hand_says_the_hook_runs_it(monkeypatch, capsys):
+    """Typed at a terminal it would otherwise wait for input that never comes."""
+
+    class Terminal(io.TextIOWrapper):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr("sys.stdin", Terminal(io.BytesIO()))
+    with pytest.raises(typer.Exit) as stopped:
+        cli.pre_push_input()
+    assert stopped.value.exit_code == 2
+    assert "it is run by that hook" in capsys.readouterr().err
+
+    # A name git allows need not be text in any encoding. It is read all the same.
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"a line\ncaf\xe9\n")))
+    assert cli.pre_push_input() == "a line\ncaf\ufffd\n"
+
+
+def test_cli_prints_a_finding_in_a_file_whose_name_is_not_text(monkeypatch, pushing, data_dir):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
+    monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", pushing)
+    blob = subprocess.run(
+        ["git", "-C", str(pushing), "hash-object", "-w", "--stdin"],
+        input=f"About {TERM}.\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    name = os.fsdecode(b"caf\xe9.md")
+    git(pushing, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    made = save_index(pushing, "Add a note")
+    result = CliRunner().invoke(app, ["privacy-check", "--push", "origin"], input=sending(pushing))
+    assert result.exit_code == 1, result.output
+    assert f"{made}:caf\\udce9.md:1: denylist: {TERM}" in result.output
+
+
 def test_cli_installs_the_hooks(monkeypatch, git_repo):
     monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", git_repo)
     result = CliRunner().invoke(app, ["privacy-check", "--install-hook"])
     assert result.exit_code == 0, result.output
-    for name in ("pre-commit", "commit-msg"):
+    for name in ("pre-commit", "commit-msg", "pre-push"):
         assert f"Installed {name} hook" in result.output
         assert (git_repo / ".git" / "hooks" / name).is_file()
 
