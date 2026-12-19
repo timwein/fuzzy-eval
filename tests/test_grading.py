@@ -252,8 +252,38 @@ def test_stored_grades_by_a_compared_model_are_not_scored(graded, tmp_path):
     stored = grades_path(data.results_dir, built.grading_id)
     stored.parent.mkdir(parents=True, exist_ok=True)
     stored.write_text(file.read_text())
-    with pytest.raises(GradingError, match="one of the models being compared"):
+    with pytest.raises(GradingError) as refused:
         collect_graded(data.results_dir, {key.run_id})
+    # The file is named: there may be many, and only this one has to be dealt with.
+    assert str(refused.value).startswith(
+        f"the stored grades at {stored} cannot be scored: the grader {OPUS.id!r} is one of "
+        "the models being compared"
+    )
+
+
+def test_cli_score_names_the_stored_grades_it_cannot_score(monkeypatch, graded, tmp_path):
+    data, _, built, key = graded
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    stored = grades_path(data.results_dir, built.grading_id)
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    by_a_model = grades_file(tmp_path / "grades.json", key, {"p01": "A"}, grader="opus")
+    stored.write_text(by_a_model.read_text())
+    result = CliRunner().invoke(app, ["score", "--run", key.run_id])
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert f"the stored grades at {stored} cannot be scored: the grader 'opus'" in flat
+
+    # Any other fault in a stored file is named the same way.
+    other = grades_file(tmp_path / "other.json", key, {"p01": "A"})
+    document = json.loads(other.read_text())
+    document["items"].append(dict(document["items"][0]))
+    stored.write_text(json.dumps(document))
+    result = CliRunner().invoke(app, ["score", "--run", key.run_id])
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert f"the stored grades at {stored} cannot be scored: pair p01 is graded more than once" in (
+        flat
+    )
 
 
 def test_html_in_a_model_output_is_escaped(data):
