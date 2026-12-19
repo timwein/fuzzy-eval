@@ -434,7 +434,8 @@ rubric line was graded that day against the test or command named beside it.
   key, and no test is skipped. PASS: 292 passed, 0 skipped, exit 0.
 - [x] Y.2 `fe privacy-check` and `fe validate` pass with the real data directory. PASS: 64 files,
   no findings; no issues.
-- [ ] Y.3 CI passes on the pull request. Not graded yet: this commit is not pushed.
+- [x] Y.3 CI passes on the pull request. PASS: both checks passed on the commit that added
+  the two guards.
 
 ## Review
 
