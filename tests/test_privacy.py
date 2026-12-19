@@ -521,13 +521,13 @@ def test_cli_says_when_a_finding_is_on_a_line_git_wrote(monkeypatch, tmp_path, d
     assert result.exit_code == 1
     flat = " ".join(result.output.split())
     assert "commit message:2: denylist" in flat and "commit message:6: denylist" in flat
-    assert "on lines that git wrote" in flat and "`git commit -m`" in flat
+    assert "on comment lines or below a scissors line" in flat and "`git commit -m`" in flat
 
     # A finding in the author's own words needs no such advice.
     message.write_text(f"Tidy the loader\n\nFor {TERM}.\n# On branch main\n")
     result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
     assert result.exit_code == 1
-    assert "on lines that git wrote" not in " ".join(result.output.split())
+    assert "below a scissors line" not in " ".join(result.output.split())
 
 
 def test_cli_checks_a_commit_message_file(monkeypatch, tmp_path, data_dir):

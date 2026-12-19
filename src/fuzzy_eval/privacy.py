@@ -17,12 +17,13 @@ HOOK_MARKER = "fuzzy-eval privacy guard"
 #: by every working tree, and one whose harness predates the message check cannot run it.
 MESSAGE_CHECK_MARKER = "privacy guard: commit messages are checked"
 
-#: Said when a finding sits on a line of the message file that git wrote, not the author.
+#: Said when a finding sits on a line of the message file that git may have written itself.
 GIT_WROTE_ADVICE = (
-    "Some of these are on lines that git wrote into the message file: comment lines, or the "
-    "diff that `git commit -v` shows. git may drop those lines from the commit, but the check "
-    "cannot tell, so it reads them all. To commit without them, give the message with "
-    "`git commit -m` or `git commit -F <file>`, and leave out `-v`."
+    "Some of these are on comment lines or below a scissors line. Where git wrote those "
+    "lines itself (its comments in the editor, the diff from `git commit -v`), it may drop "
+    "them from the commit, but the check cannot tell, so it reads them all. To commit "
+    "without lines git wrote, give the message with `git commit -m` or "
+    "`git commit -F <file>`, and leave out `-v`."
 )
 
 PRE_COMMIT_HOOK = f"""#!/bin/sh
