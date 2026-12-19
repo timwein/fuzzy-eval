@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from fuzzy_eval.config import ConfigError, ModelSpec
 from fuzzy_eval.runner.context import sha256_text
 from fuzzy_eval.schemas.grades import KeyItem
-from fuzzy_eval.schemas.runs import Arm, RunRecord
+from fuzzy_eval.schemas.runs import Arm, ModelRef, RunRecord
 from fuzzy_eval.schemas.tasks import GradingMethod, Task
 from fuzzy_eval.validation import Loaded
 
@@ -19,6 +19,22 @@ GRADED_SAMPLE = 0
 
 class GradingError(ConfigError):
     """A grading page could not be built, or a grades file could not be accepted."""
+
+
+def check_grader(grader: str, *compared: ModelSpec | ModelRef) -> None:
+    """Refuse a grader that is one of the models compared, named by ID or registry name.
+
+    A model never grades a comparison it is part of. A person, or a model that is not in
+    the comparison, may.
+    """
+    said = grader.strip().casefold()
+    for model in compared:
+        if said in (model.id.casefold(), model.name.casefold()):
+            raise GradingError(
+                f"the grader {grader.strip()!r} is one of the models being compared "
+                f"({model.name} = {model.id}). A model does not grade its own outputs: "
+                "grade as a person, or with a model that is not in the comparison."
+            )
 
 
 @dataclass(frozen=True)

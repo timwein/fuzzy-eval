@@ -19,6 +19,7 @@ from fuzzy_eval.grading.page import build_grading, render_markdown
 from fuzzy_eval.grading.pairs import GradingError, orientations
 from fuzzy_eval.io.data_repo import DataRepo
 from fuzzy_eval.io.results import ResultsError, find_run, read_json, read_run
+from fuzzy_eval.report.build import collect_graded
 from fuzzy_eval.runner.mock import MockClient
 from fuzzy_eval.runner.run import execute, plan_run
 from fuzzy_eval.schemas.grades import Grades
@@ -40,9 +41,8 @@ def run_mock(data: DataRepo, client=None, mock: bool = True) -> tuple[RunSummary
 
 
 def build(data: DataRepo, records: list[RunRecord], run_id: str = "r1", **options):
-    return build_grading(
-        load_data(data), data.results_dir, run_id, records, HAIKU, OPUS, grader="tim", **options
-    )
+    options.setdefault("grader", "tim")
+    return build_grading(load_data(data), data.results_dir, run_id, records, HAIKU, OPUS, **options)
 
 
 def embedded(page: str) -> dict:
@@ -221,6 +221,41 @@ def test_ingest_does_not_overwrite_different_grades_unless_asked(graded, tmp_pat
     assert len(ingest(data.results_dir, second, replace=True).grades.items) == 2
 
 
+@pytest.mark.parametrize("grader", [OPUS.id, HAIKU.id, "opus", "Haiku", f"  {OPUS.id.upper()} "])
+def test_ingest_rejects_a_grader_that_is_one_of_the_models_compared(graded, tmp_path, grader):
+    data, _, built, key = graded
+    file = grades_file(tmp_path / "grades.json", key, {"p01": "A", "p02": "B"}, grader=grader)
+    with pytest.raises(GradingError, match="one of the models being compared"):
+        ingest(data.results_dir, file)
+    assert not grades_path(data.results_dir, built.grading_id).exists()
+
+
+@pytest.mark.parametrize("grader", ["tim", REGISTRY.models["sonnet"].id, "sonnet", "opus-fan"])
+def test_ingest_accepts_a_person_or_a_model_outside_the_comparison(graded, tmp_path, grader):
+    data, _, _, key = graded
+    file = grades_file(tmp_path / "grades.json", key, {"p01": "A"}, grader=grader)
+    assert ingest(data.results_dir, file).grades.grader == grader
+
+
+def test_a_page_is_not_built_for_a_grader_that_is_one_of_the_models_compared(data):
+    summary, records = run_mock(data)
+    for grader in (OPUS.id, "haiku"):
+        with pytest.raises(GradingError, match="does not grade its own outputs"):
+            build(data, records, summary.run_id, grader=grader)
+    assert not (data.results_dir / "grading").exists()
+
+
+def test_stored_grades_by_a_compared_model_are_not_scored(graded, tmp_path):
+    """Grades that reached the store some other way are still refused when read back."""
+    data, _, built, key = graded
+    file = grades_file(tmp_path / "grades.json", key, {"p01": "A"}, grader=OPUS.id)
+    stored = grades_path(data.results_dir, built.grading_id)
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_text(file.read_text())
+    with pytest.raises(GradingError, match="one of the models being compared"):
+        collect_graded(data.results_dir, {key.run_id})
+
+
 def test_html_in_a_model_output_is_escaped(data):
     side_by_side_tasks(data, 1)
     attack = (
@@ -355,6 +390,32 @@ def test_cli_builds_from_the_latest_real_run_and_ingests_the_download(monkeypatc
     assert refused.exit_code == 1 and "pass --replace" in refused.output
     replaced = CliRunner().invoke(app, ["grade", "ingest", str(fuller), "--replace"])
     assert replaced.exit_code == 0 and "3 of 3 pairs graded" in replaced.output
+
+
+def test_cli_refuses_a_grader_that_is_being_compared_at_build_and_at_ingest(
+    monkeypatch, data, tmp_path
+):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    run_mock(data, mock=False)
+    arguments = ["grade", "build", "--compare", "haiku", "opus"]
+    as_opus = DEFAULTS.model_copy(update={"grader": "opus"})
+    monkeypatch.setattr(cli, "load_defaults", lambda: as_opus)
+    refused = CliRunner().invoke(app, arguments)
+    assert refused.exit_code == 1
+    flat = refused.output.replace("\n", " ")
+    assert "one of the models being compared (opus = claude-opus-5-5)" in flat
+    assert not (data.results_dir / "grading").exists()
+
+    monkeypatch.setattr(cli, "load_defaults", lambda: DEFAULTS)
+    built = CliRunner().invoke(app, arguments)
+    assert built.exit_code == 0, built.output
+    grading_id = re.search(r"Grading (g-\d{8}-[0-9a-f]{6}):", built.output).group(1)
+    key = load_key(data.results_dir, grading_id)
+    file = grades_file(tmp_path / "grades.json", key, {"p01": "A"}, grader=HAIKU.id)
+    result = CliRunner().invoke(app, ["grade", "ingest", str(file)])
+    assert result.exit_code == 1
+    assert "does not grade its own outputs" in result.output.replace("\n", " ")
+    assert not grades_path(data.results_dir, grading_id).exists()
 
 
 def test_cli_build_can_name_a_run_and_says_when_it_is_a_mock(monkeypatch, data):

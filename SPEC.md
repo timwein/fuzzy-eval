@@ -148,6 +148,7 @@ tools (on|off), resolved_outcome (null|0|1), resolved_at
 - Per item: the task prompt; two outputs labeled A and B in random order; buttons A, B, Tie; a one-line reason box; a timer. The grading notes appear only after a choice is made.
 - Progress saved in the browser's local storage, and a "Download grades" button exports the grades JSON.
 - `fe grade ingest <file>` validates and stores it under `results/grades/`.
+- The grader is a person, or a model that is not in the comparison (rule 8). `fe grade build` and `fe grade ingest` refuse a grader that names either compared model by API ID or registry name, in any case, and stored grades by such a grader are not scored.
 
 ### 6.2 Answer-key judge
 
