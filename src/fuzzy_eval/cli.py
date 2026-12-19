@@ -86,6 +86,11 @@ def fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
+def shown(text: str) -> str:
+    """Text as it can be printed. A file name need not be text in any encoding either."""
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
 def count(number: int, noun: str) -> str:
     """'1 pair', '3 pairs'."""
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
@@ -148,6 +153,14 @@ def privacy_check(
             help="Check a commit message file instead of the files, as the commit-msg hook does.",
         ),
     ] = None,
+    require_data: Annotated[
+        bool,
+        typer.Option(
+            "--require-data",
+            help=f"Fail when {DATA_ENV} is not set, instead of checking paths only. "
+            "The hooks ask for this.",
+        ),
+    ] = False,
     install_hook: Annotated[
         bool,
         typer.Option(
@@ -167,8 +180,15 @@ def privacy_check(
             data_dir = data_dir_from_env()
         except DataPathError as exc:
             raise fail(str(exc)) from exc
+        if data_dir is None and require_data:
+            raise fail(
+                f"{DATA_ENV} is not set here, so private names and IDs could not be looked "
+                "for. Nothing was checked. Set it in the environment that runs git (an editor "
+                "or a git app has its own), then try again.",
+                code=2,
+            )
         terms = privacy.PrivateTerms.load(data_dir)
-        git_wrote: set[int] = set()
+        advice: list[str] = []
         if message is not None:
             try:
                 text = message.read_text(encoding="utf-8", errors="replace")
@@ -176,6 +196,8 @@ def privacy_check(
                 raise fail(f"cannot read the commit message at {message}: {exc}", code=2) from exc
             findings = privacy.scan_message(text, terms)
             git_wrote = privacy.lines_git_wrote(text)
+            if any(finding.line in git_wrote for finding in findings):
+                advice.append(privacy.GIT_WROTE_ADVICE)
             scope = "the commit message"
         else:
             findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
@@ -184,9 +206,9 @@ def privacy_check(
         raise fail(str(exc), code=2) from exc
 
     for finding in findings:
-        typer.echo(str(finding))
-    if any(finding.line in git_wrote for finding in findings):
-        typer.echo(f"note: {privacy.GIT_WROTE_ADVICE}")
+        typer.echo(shown(str(finding)))
+    for note in advice:
+        typer.echo(f"note: {note}")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:

@@ -16,6 +16,8 @@ HOOK_MARKER = "fuzzy-eval privacy guard"
 #: The commit-msg hook looks for this text in a checkout's copy of this file. Hooks are shared
 #: by every working tree, and one whose harness predates the message check cannot run it.
 MESSAGE_CHECK_MARKER = "privacy guard: commit messages are checked"
+#: The same, for refusing to check without the data directory.
+REQUIRE_DATA_MARKER = "privacy guard: a hook refuses to check without the data directory"
 
 #: Said when a finding sits on a line of the message file that git may have written itself.
 GIT_WROTE_ADVICE = (
@@ -26,48 +28,73 @@ GIT_WROTE_ADVICE = (
     "`git commit -F <file>`, and leave out `-v`."
 )
 
-PRE_COMMIT_HOOK = f"""#!/bin/sh
-# {HOOK_MARKER}. Installed by `fe privacy-check --install-hook`.
-# It blocks a commit whose staged changes contain private data (SPEC section 3).
-top=$(git rev-parse --show-toplevel) || exit 1
-if [ ! -f "$top/src/fuzzy_eval/privacy.py" ]; then
-    # Hooks are shared by every working tree; one without the harness has nothing to run.
-    exit 0
-fi
-if ! command -v uv >/dev/null 2>&1; then
-    echo "privacy guard: uv was not found, so the check could not run. Commit blocked." >&2
-    exit 1
-fi
-cd "$top" || exit 1
-exec uv run --quiet fe privacy-check --staged
-"""
 
-COMMIT_MSG_HOOK = f"""#!/bin/sh
+def _hook(blocks: str, stops: str, cannot_run: str, command: str) -> str:
+    """A hook script. `cannot_run` is the shell test for a checkout that has no such check."""
+    return f"""#!/bin/sh
 # {HOOK_MARKER}. Installed by `fe privacy-check --install-hook`.
-# It blocks a commit whose message contains private data (SPEC section 3).
+# It blocks {blocks} (SPEC section 3).
+blocked() {{
+    echo "privacy guard: $1, so the check could not run. {stops} blocked." >&2
+    exit 1
+}}
+command -v grep >/dev/null 2>&1 || blocked "grep was not found"
 top=$(git rev-parse --show-toplevel) || exit 1
-if ! grep -qs "{MESSAGE_CHECK_MARKER}" "$top/src/fuzzy_eval/privacy.py"; then
+harness="$top/src/fuzzy_eval/privacy.py"
+if {cannot_run}; then
+    # Given only `--git-dir`, git takes the directory it was started in for the working tree,
+    # and the checkout that holds the harness cannot be found from there. Stepping aside is
+    # for a directory that is a working tree of this repository.
+    here=$(git rev-parse --absolute-git-dir) || exit 1
+    there=$(
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+        cd "$top" && git rev-parse --absolute-git-dir 2>/dev/null
+    )
+    [ "$here" = "$there" ] || blocked "git was not started from a working tree of this repository"
     # Hooks are shared by every working tree; one without the harness, or with a harness
-    # that cannot check a message yet, has nothing to run.
+    # that cannot make this check yet, has nothing to run.
     exit 0
 fi
-if ! command -v uv >/dev/null 2>&1; then
-    echo "privacy guard: uv was not found, so the check could not run. Commit blocked." >&2
-    exit 1
+command -v uv >/dev/null 2>&1 || blocked "uv was not found"
+# A harness that can refuse to check without the data directory is asked to.
+strict=
+if grep -qs "{REQUIRE_DATA_MARKER}" "$harness"; then
+    strict=--require-data
 fi
-case "$1" in
-    /*) message=$1 ;;
-    *) message=$PWD/$1 ;;
-esac
-cd "$top" || exit 1
-exec uv run --quiet fe privacy-check --message "$message"
+{command}
 """
 
-#: Hook name to its script and the line to add by hand when someone else's hook is in the way.
-#: `pre-commit` sees the staged files; only `commit-msg` is given the message.
+
+PRE_COMMIT_HOOK = _hook(
+    "a commit whose staged changes contain private data",
+    "Commit",
+    '[ ! -f "$harness" ]',
+    'cd "$top" || exit 1\nexec uv run --quiet fe privacy-check $strict --staged',
+)
+
+COMMIT_MSG_HOOK = _hook(
+    "a commit whose message contains private data",
+    "Commit",
+    f'! grep -qs "{MESSAGE_CHECK_MARKER}" "$harness"',
+    'case "$1" in\n'
+    "    /*) message=$1 ;;\n"
+    "    *) message=$PWD/$1 ;;\n"
+    "esac\n"
+    'cd "$top" || exit 1\n'
+    'exec uv run --quiet fe privacy-check $strict --message "$message"',
+)
+
+#: Hook name to its script and what to do when someone else's hook is in the way.
+#: `pre-commit` sees the staged files and only `commit-msg` is given the message.
 HOOKS = {
-    "pre-commit": (PRE_COMMIT_HOOK, "uv run fe privacy-check --staged"),
-    "commit-msg": (COMMIT_MSG_HOOK, 'uv run fe privacy-check --message "$1"'),
+    "pre-commit": (
+        PRE_COMMIT_HOOK,
+        "add `uv run fe privacy-check --require-data --staged` to it by hand",
+    ),
+    "commit-msg": (
+        COMMIT_MSG_HOOK,
+        'add `uv run fe privacy-check --require-data --message "$1"` to it by hand',
+    ),
 }
 
 #: git puts a copy of the diff below this line when asked to show it in the message editor.
@@ -341,17 +368,14 @@ def lines_git_wrote(text: str) -> set[int]:
 
 
 def install_hooks(repo: Path) -> list[Path]:
-    """Write the pre-commit and commit-msg hooks. A hook that is not ours is left alone."""
+    """Write the pre-commit and commit-msg hooks. One that is not ours is left alone."""
     written: list[Path] = []
     in_the_way: list[str] = []
     for name, (script, by_hand) in HOOKS.items():
         raw = os.fsdecode(_git(repo, "rev-parse", "--git-path", f"hooks/{name}")).strip()
         hook = Path(raw) if Path(raw).is_absolute() else repo / raw
         if hook.exists() and HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
-            in_the_way.append(
-                f"{hook} already exists and was not written by fuzzy-eval; "
-                f"add `{by_hand}` to it by hand"
-            )
+            in_the_way.append(f"{hook} already exists and was not written by fuzzy-eval; {by_hand}")
             continue
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text(script, encoding="utf-8")

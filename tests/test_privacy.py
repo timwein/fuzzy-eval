@@ -338,19 +338,25 @@ def test_staged_mode_checks_only_what_is_about_to_be_committed(git_repo, terms):
 
 
 def test_hooks_install_and_one_that_is_not_ours_is_left_alone(git_repo):
-    pre_commit, commit_msg = privacy.install_hooks(git_repo)
-    assert pre_commit == git_repo / ".git" / "hooks" / "pre-commit"
-    assert commit_msg == git_repo / ".git" / "hooks" / "commit-msg"
-    for hook in (pre_commit, commit_msg):
+    hooks = privacy.install_hooks(git_repo)
+    pre_commit, commit_msg = hooks
+    assert [hook.relative_to(git_repo / ".git" / "hooks").name for hook in hooks] == [
+        "pre-commit",
+        "commit-msg",
+    ]
+    for hook in hooks:
         assert privacy.HOOK_MARKER in hook.read_text()
         assert hook.stat().st_mode & stat.S_IXUSR
-    assert privacy.install_hooks(git_repo) == [pre_commit, commit_msg]  # reinstalling is fine
+    assert privacy.install_hooks(git_repo) == hooks  # reinstalling is fine
 
     pre_commit.write_text("#!/bin/sh\necho someone else's hook\n")
     commit_msg.unlink()
     with pytest.raises(
         privacy.PrivacyError,
-        match=r"pre-commit already exists.*--staged.*by hand \(installed: commit-msg\)",
+        match=(
+            r"pre-commit already exists.*`uv run fe privacy-check --require-data --staged`"
+            r".*by hand \(installed: commit-msg\)"
+        ),
     ):
         privacy.install_hooks(git_repo)
     assert "someone else" in pre_commit.read_text()
@@ -369,7 +375,7 @@ def test_hooks_do_nothing_in_a_checkout_without_the_harness(git_repo, tmp_path):
 
 
 def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
-    """A stand-in `uv` that logs each call, keeps the message it was handed, and exits as told.
+    """A stand-in `uv` that logs each call, keeps what it was handed, and exits as told.
 
     Returns the environment to commit with, the log of calls and the copy of the message.
     """
@@ -379,7 +385,8 @@ def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
     script.write_text(
         "#!/bin/sh\n"
         'echo "$@" >> "$UV_CALLS"\n'
-        'case "$*" in *--message*)\n'
+        'case "$*" in\n'
+        "*--message*)\n"
         "    for last; do :; done\n"
         '    cat "$last" > "$UV_MESSAGE"\n'
         '    exit "$UV_MESSAGE_EXIT" ;;\n'
@@ -414,17 +421,23 @@ def harness_stand_in(repo: Path, text: str) -> None:
     git(repo, "add", "-A")
 
 
-STAGED_CALL = ["run", "--quiet", "fe", "privacy-check", "--staged"]
+CHECK = ["run", "--quiet", "fe", "privacy-check"]
+STAGED_CALL = [*CHECK, "--staged"]
+#: What a harness with every check says about itself, as the hooks look for it.
+EVERY_MARKER = "".join(
+    f"# {marker}\n" for marker in (privacy.MESSAGE_CHECK_MARKER, privacy.REQUIRE_DATA_MARKER)
+)
 
 
-def test_hooks_block_the_commit_when_uv_is_missing(git_repo, tmp_path):
+@pytest.mark.parametrize("missing", ["uv", "grep"])
+def test_hooks_block_when_a_tool_they_need_is_missing(git_repo, tmp_path, missing):
     """A check that cannot run must not pass for a hook that has a harness to run."""
     hooks = privacy.install_hooks(git_repo)
-    harness_stand_in(git_repo, f'MARKER = "{privacy.MESSAGE_CHECK_MARKER}"\n')
-    # A PATH that holds what the hooks need and nothing else, so `uv` is not on it.
+    harness_stand_in(git_repo, EVERY_MARKER)
+    # A PATH that holds what the hooks need, less one tool, and nothing else.
     tools = tmp_path / "tools"
     tools.mkdir()
-    for tool in ("git", "grep"):
+    for tool in {"git", "grep", "uv"} - {missing}:
         (tools / tool).symlink_to(shutil.which(tool))
     message = tmp_path / "message"
     message.write_text("a message to check\n")
@@ -437,7 +450,9 @@ def test_hooks_block_the_commit_when_uv_is_missing(git_repo, tmp_path):
             text=True,
         )
         assert result.returncode == 1, (hook.name, result.stderr)
-        assert "uv was not found, so the check could not run. Commit blocked." in result.stderr
+        assert f"{missing} was not found, so the check could not run. Commit blocked." in (
+            result.stderr
+        )
 
 
 def test_pre_commit_hook_blocks_the_commit_when_the_check_fails(git_repo, tmp_path):
@@ -460,11 +475,46 @@ def test_commit_msg_hook_hands_over_the_message_and_blocks_when_the_check_fails(
     assert commit(git_repo, env, UV_MESSAGE_EXIT="1") != 0
     staged_call, message_call = (line.split() for line in calls.read_text().splitlines())
     assert staged_call == STAGED_CALL
-    assert message_call[:-1] == ["run", "--quiet", "fe", "privacy-check", "--message"]
+    # No `--require-data`: this harness is from before that flag.
+    assert message_call[:-1] == [*CHECK, "--message"]
     assert Path(message_call[-1]).is_absolute()
     assert message.read_text().strip() == "a message to check"
     assert git(git_repo, "rev-list", "--all") == ""  # nothing was committed
     assert commit(git_repo, env) == 0
+
+
+def test_hooks_tell_a_harness_that_can_to_refuse_without_the_data_path(git_repo, tmp_path):
+    privacy.install_hooks(git_repo)
+    harness_stand_in(git_repo, EVERY_MARKER)
+    env, calls, _ = fake_uv(tmp_path)
+
+    assert commit(git_repo, env) == 0
+    staged_call, message_call = (line.split() for line in calls.read_text().splitlines())
+    assert staged_call == [*CHECK, "--require-data", "--staged"]
+    assert message_call[:-1] == [*CHECK, "--require-data", "--message"]
+
+
+def test_hooks_block_a_commit_when_git_was_started_outside_the_working_tree(git_repo, tmp_path):
+    """Given only `--git-dir`, git takes the directory it was started in for the checkout."""
+    privacy.install_hooks(git_repo)
+    harness_stand_in(git_repo, EVERY_MARKER)
+    env, calls, _ = fake_uv(tmp_path)
+    assert commit(git_repo, env) == 0
+    made = calls.read_text()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    commit_from_there = ["git", f"--git-dir={git_repo / '.git'}", "commit", "--quiet"]
+    blocked = subprocess.run(
+        [*commit_from_there, "--allow-empty", "-m", "a message to check"],
+        cwd=empty,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert blocked.returncode != 0
+    assert "git was not started from a working tree of this repository" in blocked.stderr
+    assert "Commit blocked." in blocked.stderr
+    assert calls.read_text() == made  # the check itself was never reached
 
 
 def test_commit_message_is_checked_and_the_line_is_named(terms, data_dir):
@@ -561,13 +611,40 @@ def test_cli_message_check_fails_clearly_on_a_missing_file_or_mixed_options(tmp_
     assert "give one of them" in both.output
 
 
-def test_cli_installs_both_hooks(monkeypatch, git_repo):
+@pytest.mark.parametrize("mode", [[], ["--staged"], ["--message", "MESSAGE"]], ids=str)
+def test_cli_require_data_refuses_to_check_without_a_data_directory(tmp_path, mode):
+    """What the hooks ask for: a check that cannot look for private names must not pass."""
+    message = tmp_path / "COMMIT_EDITMSG"
+    message.write_text("Tidy the loader\n")
+    args = [str(message) if arg == "MESSAGE" else arg for arg in mode]
+    result = CliRunner().invoke(app, ["privacy-check", "--require-data", *args], input="")
+    assert result.exit_code == 2
+    flat = " ".join(result.output.split())
+    assert "FUZZY_EVAL_DATA is not set" in flat and "Nothing was checked" in flat
+    assert "passed" not in flat
+
+
+def test_cli_require_data_changes_nothing_when_there_is_a_data_directory(
+    monkeypatch, git_repo, data_dir
+):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
+    monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", git_repo)
+    (git_repo / "notes.md").write_text("Nothing private here.\n")
+    clean = CliRunner().invoke(app, ["privacy-check", "--require-data"])
+    assert clean.exit_code == 0, clean.output
+    assert "privacy-check passed: 2 files, no findings" in clean.output
+    (git_repo / "notes.md").write_text(TERM)
+    found = CliRunner().invoke(app, ["privacy-check", "--require-data"])
+    assert found.exit_code == 1 and "notes.md:1: denylist" in found.output
+
+
+def test_cli_installs_the_hooks(monkeypatch, git_repo):
     monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", git_repo)
     result = CliRunner().invoke(app, ["privacy-check", "--install-hook"])
     assert result.exit_code == 0, result.output
-    assert "Installed pre-commit hook" in result.output
-    assert "Installed commit-msg hook" in result.output
-    assert (git_repo / ".git" / "hooks" / "commit-msg").is_file()
+    for name in ("pre-commit", "commit-msg"):
+        assert f"Installed {name} hook" in result.output
+        assert (git_repo / ".git" / "hooks" / name).is_file()
 
 
 def test_cli_passes_on_this_repo_without_a_data_directory():
