@@ -931,6 +931,61 @@ def test_hooks_block_a_push_when_git_was_started_outside_the_working_tree(pushin
     assert git(pushing, "ls-remote", "origin", "refs/heads/topic") == ""
 
 
+def test_hooks_block_when_git_was_told_where_the_repository_or_the_working_tree_is(
+    pushing, tmp_path
+):
+    """Started in a folder with `--git-dir`, git takes that folder for all of the working tree.
+    The harness is not found there, and stepping aside would let anything through."""
+    hooks = privacy.install_hooks(pushing)
+    harness_stand_in(pushing, EVERY_MARKER)
+    env, calls, _ = fake_uv(tmp_path)
+    assert commit(pushing, env) == 0
+    made, commits = calls.read_text(), git(pushing, "rev-list", "--all")
+    inside, outside = pushing / "src", tmp_path / "a" / "b"
+    outside.mkdir(parents=True)
+    back = os.path.relpath(pushing, outside)
+    told = {
+        "the repository, from a folder": (inside, {"GIT_DIR": str(pushing / ".git")}),
+        "the same, by a relative path": (inside, {"GIT_DIR": "../.git"}),
+        "a folder as the working tree, from outside": (
+            tmp_path,
+            {"GIT_DIR": str(pushing / ".git"), "GIT_WORK_TREE": str(inside)},
+        ),
+        "the same, from the top of the real one": (
+            pushing,
+            {"GIT_DIR": str(pushing / ".git"), "GIT_WORK_TREE": str(inside)},
+        ),
+        "both, from outside": (outside, {"GIT_DIR": f"{back}/.git", "GIT_WORK_TREE": back}),
+    }
+    message = tmp_path / "message"
+    message.write_text("a message to check\n")
+    for how, (start_in, more) in told.items():
+        for hook in hooks:
+            result = subprocess.run(
+                ["/bin/sh", str(hook), str(message)],
+                cwd=start_in,
+                env={**env, **more},
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode == 1, (how, hook.name, result.stderr)
+            assert "git was not started from a working tree of this repository" in result.stderr
+    # And as git runs them: a commit and a push, each started in a folder with `--git-dir`.
+    start = ["git", f"--git-dir={pushing / '.git'}"]
+    for command, stops in (
+        (["commit", "--quiet", "--allow-empty", "-m", "a message to check"], "Commit blocked."),
+        (["push", "--quiet", "origin", "HEAD:refs/heads/topic"], "Push blocked."),
+    ):
+        blocked = subprocess.run(
+            [*start, *command], cwd=inside, env=env, capture_output=True, text=True
+        )
+        assert blocked.returncode != 0, command[0]
+        assert stops in blocked.stderr
+    assert calls.read_text() == made  # no check was ever reached
+    assert git(pushing, "rev-list", "--all") == commits
+    assert git(pushing, "ls-remote", "origin", "refs/heads/topic") == ""
+
+
 def test_pre_push_hook_does_nothing_where_no_harness_can_check_a_push(pushing, tmp_path):
     privacy.install_hooks(pushing)
     env, calls, _ = fake_uv(tmp_path)

@@ -58,17 +58,20 @@ blocked() {{
 }}
 command -v grep >/dev/null 2>&1 || blocked "grep was not found"
 top=$(git rev-parse --show-toplevel) || exit 1
+here=$(git rev-parse --absolute-git-dir) || exit 1
+# Told where the repository or the working tree is (`--git-dir`, `--work-tree`, or the
+# variables they set), git can take another directory for the working tree: the one it was
+# started in, or a folder inside the real one. The harness is not found from there, and
+# stepping aside would let anything through. So git is asked again without being told, from
+# where this hook runs, and must find the same repository with the same top.
+found() (
+    unset GIT_DIR GIT_WORK_TREE
+    git rev-parse "$1" 2>/dev/null
+)
+[ "$(found --absolute-git-dir)" = "$here" ] && [ "$(found --show-toplevel)" = "$top" ] ||
+    blocked "git was not started from a working tree of this repository"
 harness="$top/src/fuzzy_eval/privacy.py"
 if {cannot_run}; then
-    # Given only `--git-dir`, git takes the directory it was started in for the working tree,
-    # and the checkout that holds the harness cannot be found from there. Stepping aside is
-    # for a directory that is a working tree of this repository.
-    here=$(git rev-parse --absolute-git-dir) || exit 1
-    there=$(
-        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-        cd "$top" && git rev-parse --absolute-git-dir 2>/dev/null
-    )
-    [ "$here" = "$there" ] || blocked "git was not started from a working tree of this repository"
     # Hooks are shared by every working tree; one without the harness, or with a harness
     # that cannot make this check yet, has nothing to run.
     exit 0
