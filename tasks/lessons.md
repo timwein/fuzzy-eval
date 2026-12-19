@@ -1,6 +1,7 @@
 # Lessons
 
-Rules written after a correction from the owner. Read these at the start of a session.
+Rules written after a correction from the owner, or after a mistake caught before it shipped.
+Read these at the start of a session.
 
 ## 2026-12-18
 
@@ -13,3 +14,7 @@ Rules written after a correction from the owner. Read these at the start of a se
    hook does not), say so in the same breath.
 3. **A report of done work lists what is thin.** Next to what passes, say what was skipped,
    stubbed, only mocked, tested weakly or never run for real, step by step, without being asked.
+4. **Run every test before every commit.** Running only the test file for the code just
+   changed let one commit go in with a failing test in another file (caught one step later,
+   before anything was pushed, and folded back in). A change to shared behaviour can break a
+   test anywhere. Before a pull request, check each commit on its own.

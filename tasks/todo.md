@@ -203,91 +203,175 @@ built and when a forecast is read from an output).
 
 # Review fixes after phase 1: plan and verification rubric
 
-A review of steps 1 to 8 found five thin spots. This change fixes them. Every rubric line is
-graded at the end with the test or command that proves it.
+A review of steps 1 to 8 found five thin spots. This change fixes them. Every rubric line was
+graded on 2026-12-18 against the test or command named beside it.
 
 ## Plan
 
-- [ ] F1 Privacy check: file names, more spellings of the data path, commit messages.
+- [x] F1 Privacy check: file names, more spellings of the data path, commit messages.
   `privacy.py`, `cli.py` (`privacy-check`), `tests/test_privacy.py`, `README.md`, `SPEC.md`
   section 3.
-- [ ] F2 Replace the assertion in `tests/test_runner.py` that compared a value with itself.
-- [ ] F3 A model that is being compared cannot be the grader. `grading/ingest.py`,
-  `grading/page.py`, `tests/test_grading.py`.
-- [ ] F4 `fe run` refuses a task whose prompt changed without a new version. `runner/run.py`,
-  `io/results.py`, `tests/test_runner.py`.
-- [ ] F5 Cost cap: a failed call counts its estimated input tokens, and a real run is refused
-  up front on the worst-case estimate. `runner/run.py`, `schemas/runs.py`, `cli.py`, `SPEC.md`
-  sections 4.3 and 5, tests.
+- [x] F2 Replace the assertion in `tests/test_runner.py` that compared a value with itself.
+- [x] F3 A model that is being compared cannot be the grader. `grading/pairs.py`,
+  `grading/ingest.py`, `grading/page.py`, `tests/test_grading.py`, `SPEC.md` section 6.1.
+- [x] F4 `fe run` refuses a task whose prompt changed without a new version. `runner/run.py`,
+  `io/results.py`, `tests/test_runner.py`, `tests/test_forecasts.py`, `SPEC.md` section 5.
+- [x] F5 Cost cap: a failed call counts its estimated input tokens, and a real run is refused
+  up front on the worst-case estimate. `runner/run.py`, `schemas/runs.py`, `cli.py`,
+  `config/defaults.yaml` (comment), `SPEC.md` sections 4.3 and 5, `tests/test_runner.py`.
 
-## Rubric
+## Rubric, graded
 
-### F1: privacy check
+### F1: privacy check (`tests/test_privacy.py`: 70 tests, 33 before)
 
-- [ ] 1.1 A file whose name holds a denylisted term fails, whether its words are joined by
-  spaces, hyphens, underscores or dots, in any case.
-- [ ] 1.2 A file whose name holds a private ID fails, as written and with `-` in place of `_`.
-- [ ] 1.3 Part of a word in a file name is not a match.
-- [ ] 1.4 The finding names the file and says the match is in its name. Staged mode checks
-  names too.
-- [ ] 1.5 `$HOME/...` and `${HOME}/...` spellings of the data path fail.
-- [ ] 1.6 A `../` path that ends in the data directory fails, with one `../` or several. A
-  sibling directory with a longer name passes.
-- [ ] 1.7 A data path that ends a sentence fails. The same path with a file extension added is
-  a different name and passes.
-- [ ] 1.8 `fe privacy-check --message FILE` fails on a denylisted term, a private ID or a data
-  path in a commit message, names the line, and passes a clean message.
-- [ ] 1.9 Text below git's scissors line is ignored. Comment lines above it are checked.
-- [ ] 1.10 With no data directory, the message check passes and says that nothing private was
-  checked.
-- [ ] 1.11 `--install-hook` installs `pre-commit` and `commit-msg`. A hook that is not ours is
-  left alone and named. Installing again is fine.
-- [ ] 1.12 The `commit-msg` hook blocks a commit when the check fails, hands the check the
+- [x] 1.1 A file whose name holds a denylisted term fails, whether its words are joined by
+  spaces, hyphens, underscores or dots, in any case. PASS:
+  `test_denylisted_term_in_a_file_name_fails`, six names.
+- [x] 1.2 A file whose name holds a private ID fails, as written and with `-` in place of `_`.
+  PASS: `test_private_id_in_a_file_name_fails`, six names.
+- [x] 1.3 Part of a word in a file name is not a match. PASS:
+  `test_part_of_a_word_in_a_file_name_is_not_a_match`, eight names.
+- [x] 1.4 The finding names the file and says the match is in its name. Staged mode checks
+  names too. PASS: the 1.1 test reads the finding; `test_staged_mode_checks_file_names_too`.
+- [x] 1.5 `$HOME/...` and `${HOME}/...` spellings of the data path fail. PASS:
+  `test_home_relative_spelling_of_the_data_path_fails`, three spellings.
+- [x] 1.6 A `../` path that ends in the data directory fails, with one `../` or several. A
+  sibling directory with a longer name passes. PASS:
+  `test_relative_spelling_of_the_data_path_fails`, `test_relative_paths_to_other_places_pass`.
+- [x] 1.7 A data path that ends a sentence fails. The same path with a file extension added is
+  a different name and passes. PASS:
+  `test_data_path_that_ends_a_sentence_fails_and_a_longer_name_does_not`.
+- [x] 1.8 `fe privacy-check --message FILE` fails on a denylisted term, a private ID or a data
+  path in a commit message, names the line, and passes a clean message. PASS:
+  `test_commit_message_is_checked_and_the_line_is_named`,
+  `test_cli_checks_a_commit_message_file`.
+- [x] 1.9 Text below git's scissors line is ignored. Comment lines above it are checked. PASS:
+  `test_text_below_the_scissors_line_is_left_to_the_file_check`. Only the line git writes (a
+  comment mark, then the scissors) cuts the message.
+- [x] 1.10 With no data directory, the message check passes and says that nothing private was
+  checked. PASS:
+  `test_cli_message_check_without_a_data_directory_says_nothing_private_was_checked`.
+- [x] 1.11 `--install-hook` installs `pre-commit` and `commit-msg`. A hook that is not ours is
+  left alone and named. Installing again is fine. PASS:
+  `test_hooks_install_and_one_that_is_not_ours_is_left_alone`, `test_cli_installs_both_hooks`.
+- [x] 1.12 The `commit-msg` hook blocks a commit when the check fails, hands the check the
   message file, and does nothing in a checkout without the harness or with an older one.
-- [ ] 1.13 `fe privacy-check` passes on this repo with no data directory (the CI case) and with
-  the real one (manual).
-- [ ] 1.14 The privacy tests that were there before still pass, with the hook tests updated for
-  the second hook.
+  PASS: `test_commit_msg_hook_hands_over_the_message_and_blocks_when_the_check_fails`,
+  `test_pre_commit_hook_blocks_the_commit_when_the_check_fails` (older harness),
+  `test_hooks_do_nothing_in_a_checkout_without_the_harness`. By hand: the installed hook,
+  run on a message that holds a private ID, exits 1; on a clean message, 0.
+- [x] 1.13 `fe privacy-check` passes on this repo with no data directory (the CI case) and with
+  the real one (manual). PASS: `test_cli_passes_on_this_repo_without_a_data_directory`; with
+  the real data directory, "privacy-check passed: 64 files, no findings".
+- [x] 1.14 The privacy tests that were there before still pass, with the hook tests updated for
+  the second hook. PASS: all 70 pass.
 
 ### F2: the empty assertion
 
-- [ ] 2.1 The test compares the saved estimate with one worked out separately from the same
-  plan, and it fails when the estimate is not saved.
+- [x] 2.1 The test compares the saved estimate with one worked out separately from the same
+  plan, and it fails when the estimate is not saved. PASS:
+  `test_cli_mock_run_writes_records_under_the_data_repo`; with the saved value forced to 0 the
+  test fails ("assert 0.0 == 1.858...").
 
-### F3: the grader
+### F3: the grader (`tests/test_grading.py`: 46 tests, 34 before)
 
-- [ ] 3.1 `fe grade ingest` rejects a grades file whose grader is either compared model, by ID
-  or registry name, in any case. Nothing is stored.
-- [ ] 3.2 A person and a third model are accepted as graders.
-- [ ] 3.3 `fe grade build` refuses to build a page whose grader is one of the compared models.
+- [x] 3.1 `fe grade ingest` rejects a grades file whose grader is either compared model, by ID
+  or registry name, in any case. Nothing is stored. PASS:
+  `test_ingest_rejects_a_grader_that_is_one_of_the_models_compared`, five graders;
+  `test_cli_refuses_a_grader_that_is_being_compared_at_build_and_at_ingest`.
+- [x] 3.2 A person and a third model are accepted as graders. PASS:
+  `test_ingest_accepts_a_person_or_a_model_outside_the_comparison`, four graders.
+- [x] 3.3 `fe grade build` refuses to build a page whose grader is one of the compared models.
+  PASS: `test_a_page_is_not_built_for_a_grader_that_is_one_of_the_models_compared` and the CLI
+  test in 3.1. Grades that reach the store some other way are refused when read back:
+  `test_stored_grades_by_a_compared_model_are_not_scored`.
 
 ### F4: a changed prompt
 
-- [ ] 4.1 After a real run, a task whose prompt changed without a new version is skipped by
+- [x] 4.1 After a real run, a task whose prompt changed without a new version is skipped by
   `fe run`, `fe cost estimate` and `--dry-run`, with the earlier run named. Other tasks run.
-- [ ] 4.2 With a new version, the task runs.
-- [ ] 4.3 With the original prompt restored, the task runs.
-- [ ] 4.4 A mock run does not freeze a prompt, and neither does a call that failed.
-- [ ] 4.5 With no results yet, nothing is refused.
+  PASS: `test_a_prompt_changed_after_a_real_run_needs_a_new_version`,
+  `test_cli_names_the_run_that_froze_a_changed_prompt`.
+- [x] 4.2 With a new version, the task runs. PASS: same test.
+- [x] 4.3 With the original prompt restored, the task runs. PASS: same test.
+- [x] 4.4 A mock run does not freeze a prompt, and neither does a call that failed. PASS:
+  `test_mock_runs_and_failed_calls_do_not_freeze_a_prompt`,
+  `test_a_run_that_stopped_before_its_first_call_freezes_nothing`.
+- [x] 4.5 With no results yet, nothing is refused. PASS: first assertion of the 4.1 test, and
+  `test_dry_run_works_on_the_examples_without_a_data_directory`.
 
-### F5: the cost cap
+### F5: the cost cap (`tests/test_runner.py`: 58 tests, 51 before)
 
-- [ ] 5.1 A failed call's record counts the estimated input tokens of the request that failed,
-  priced at the model's input rate, and is marked `usage_estimated`.
-- [ ] 5.2 Usage the API did report for a failed call is kept and added to.
-- [ ] 5.3 A successful call's usage is the API's own, with `usage_estimated` false.
-- [ ] 5.4 Run totals and the cap include the estimate.
-- [ ] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before anything
-  is sent, including one whose expected estimate is under the cap.
-- [ ] 5.6 A real run whose worst case is under the cap goes ahead. A mock run is never refused.
-- [ ] 5.7 `fe cost estimate` says when `fe run` would refuse the plan.
-- [ ] 5.8 `SPEC.md` sections 4.3 and 5 describe the new field and the cap rule, and the
-  every-field test knows the new field.
+- [x] 5.1 A failed call's record counts the estimated input tokens of the request that failed,
+  priced at the model's input rate, and is marked `usage_estimated`. PASS:
+  `test_a_failed_call_writes_a_record_with_the_error_and_the_run_goes_on`.
+- [x] 5.2 Usage the API did report for a failed call is kept and added to. PASS:
+  `test_partial_usage_from_a_failed_resume_is_still_recorded_and_priced`.
+- [x] 5.3 A successful call's usage is the API's own, with `usage_estimated` false. PASS:
+  `test_example_suite_runs_on_two_mock_models_with_every_spec_field`.
+- [x] 5.4 Run totals and the cap include the estimate. PASS:
+  `test_failed_calls_count_toward_the_cost_cap` and the totals lines of the 5.1 test. With the
+  estimate removed, all three tests fail.
+- [x] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before anything
+  is sent, including one whose expected estimate is under the cap. PASS:
+  `test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap` (expected under, worst over),
+  `test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap` (both over). With the old
+  comparison restored, the first of these fails.
+- [x] 5.6 A real run whose worst case is under the cap goes ahead. A mock run is never refused.
+  PASS: `test_cli_real_run_under_the_cap_goes_ahead`; the mock half of the 5.5 test.
+- [x] 5.7 `fe cost estimate` says when `fe run` would refuse the plan. PASS:
+  `test_cli_cost_estimate_says_when_a_run_would_be_refused`.
+- [x] 5.8 `SPEC.md` sections 4.3 and 5 describe the new field and the cap rule, and the
+  every-field test knows the new field. PASS: read; `SPEC_FIELDS` holds `usage_estimated`.
 
 ### Across the change
 
-- [ ] X.1 `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest` pass with no
-  data directory and no key, and no test is skipped.
-- [ ] X.2 `uv run fe privacy-check` passes with the real data directory.
-- [ ] X.3 The commands still work end to end on the examples with the mock client.
-- [ ] X.4 CI passes on the pull request.
+- [x] X.1 `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest` pass with no
+  data directory and no key, and no test is skipped. PASS: 284 passed, 0 skipped, exit 0. Each
+  of the six commits also passes on its own, checked out one at a time (228, 265, 265, 277,
+  281, 284 tests).
+- [x] X.2 `uv run fe privacy-check` passes with the real data directory. PASS: 64 files, no
+  findings. `fe validate` on the real data: no issues.
+- [x] X.3 The commands still work end to end on the examples with the mock client. PASS, on a
+  copy of `examples/`: validate, estimate, dry run (wrote nothing), run (18 of 18 calls, 25
+  fields a record), grade build (no model name and no outside address in the page), ingest,
+  score, report. A compared model as grader was refused and nothing stored. With the copy's
+  run marked as real and one prompt edited in place, estimate and run skipped that task and
+  named the run; with its version bumped it ran.
+- [ ] X.4 CI passes on the pull request. Not graded yet: the pull request is not open.
+
+## Review
+
+**What was checked by hand, beyond the tests.** With the real data directory: an untracked
+file named after a denylisted term, one named after a private ID, and a file holding the data
+path spelled four ways each produced a finding, and a sibling directory with a longer name
+produced none. The probe files were removed. Both hooks ran on every commit of this change.
+
+**Not covered. Each is a known limit, not an oversight.**
+
+- No hook sees a pull request's title or description, or a commit message written on the
+  hosting site. `git commit --no-verify` skips both hooks.
+- In file names, words run together (`AcmeCorp.md`) are not split, and an ID with no letter in
+  it is not looked for.
+- Only the prompt is frozen at run time. A changed inputs list or grading spec is not caught.
+- Output written before a call failed is not known and is not counted. The in-run stop is
+  checked before each call, so the call that crosses the cap is not cut short.
+- A call the API rejected outright is still counted at its input estimate. The record says so.
+- The grader check compares names. A grades file can still claim to come from a person.
+- No real model call has been made. Step 9 is the first.
+
+**Decisions made where the request was silent.**
+
+1. A `../` path is compared with every tail of the data directory's path, so `../<its name>`
+   is a finding wherever it is written.
+2. In a commit message, comment lines are checked, and only git's own scissors line cuts it.
+3. The `commit-msg` hook does nothing unless the checkout's privacy module says it can check a
+   message, because the hooks directory is shared with older checkouts.
+4. Stored grades by a compared model stop `fe score` and `fe report` with an error. They are
+   not skipped quietly.
+5. The first real run with an output freezes a prompt. A results file that cannot be read
+   stops planning, with the file named, instead of being passed over.
+6. A failed call is estimated at three characters per token, at the input price, in mock runs
+   too.
+7. `run.json` now also records the worst case the run was allowed on (`worst_case_usd`).
+8. The worst-case refusal applies to real runs only. A mock run spends nothing.
