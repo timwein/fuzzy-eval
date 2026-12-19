@@ -138,29 +138,51 @@ def version() -> None:
 @app.command("privacy-check")
 def privacy_check(
     staged: Annotated[
-        bool, typer.Option("--staged", help="Check staged changes only, as the hook does.")
+        bool,
+        typer.Option("--staged", help="Check staged changes only, as the pre-commit hook does."),
     ] = False,
+    message: Annotated[
+        Path | None,
+        typer.Option(
+            "--message",
+            help="Check a commit message file instead of the files, as the commit-msg hook does.",
+        ),
+    ] = None,
     install_hook: Annotated[
-        bool, typer.Option("--install-hook", help="Install the check as the pre-commit hook.")
+        bool,
+        typer.Option(
+            "--install-hook", help="Install the check as the pre-commit and commit-msg hooks."
+        ),
     ] = False,
 ) -> None:
-    """Fail if this repository contains private paths, IDs or denylisted terms."""
+    """Fail if this repo, or a commit message, holds private paths, IDs or denylisted terms."""
+    if staged and message is not None:
+        raise fail("--staged and --message check different things; give one of them", code=2)
     try:
         if install_hook:
-            typer.echo(f"Installed pre-commit hook: {privacy.install_hook(REPO_ROOT)}")
+            for hook in privacy.install_hooks(REPO_ROOT):
+                typer.echo(f"Installed {hook.name} hook: {hook}")
             return
         try:
             data_dir = data_dir_from_env()
         except DataPathError as exc:
             raise fail(str(exc)) from exc
         terms = privacy.PrivateTerms.load(data_dir)
-        findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
+        if message is not None:
+            try:
+                text = message.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                raise fail(f"cannot read the commit message at {message}: {exc}", code=2) from exc
+            findings = privacy.scan_message(text, terms)
+            scope = "the commit message"
+        else:
+            findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
+            scope = count(checked, "staged file" if staged else "file")
     except ConfigError as exc:
         raise fail(str(exc), code=2) from exc
 
     for finding in findings:
         typer.echo(str(finding))
-    scope = count(checked, "staged file" if staged else "file")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:

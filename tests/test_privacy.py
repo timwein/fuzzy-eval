@@ -86,13 +86,44 @@ def test_sibling_directory_with_a_longer_name_passes(git_repo, terms, data_dir):
     assert rules(git_repo, terms) == []
 
 
-def test_home_relative_spelling_of_the_data_path_fails(git_repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "spelling",
+    ["~/code/eval-data", "$HOME/code/eval-data", "${HOME}/code/eval-data/tasks/battery.yaml"],
+)
+def test_home_relative_spelling_of_the_data_path_fails(git_repo, tmp_path, monkeypatch, spelling):
     home = tmp_path / "home"
     data = home / "code" / "eval-data"
     data.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    (git_repo / "README.md").write_text("export FUZZY_EVAL_DATA=~/code/eval-data\n")
+    (git_repo / "README.md").write_text(f"export FUZZY_EVAL_DATA={spelling}\n")
     assert rules(git_repo, privacy.PrivateTerms.load(data)) == [("README.md", "data-path")]
+
+
+def test_relative_spelling_of_the_data_path_fails(git_repo, terms, data_dir):
+    parent = data_dir.parent.name
+    (git_repo / "a.py").write_text('TASKS = "../private-data/tasks/battery.yaml"\n')
+    (git_repo / "b.sh").write_text(f"cd ../../{parent}/private-data\n")
+    assert rules(git_repo, terms) == [("a.py", "data-path"), ("b.sh", "data-path")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "../private-data-archive/file",  # a sibling with a longer name
+        "../private-data.bak",
+        "../elsewhere/private-data/file",  # another directory that happens to share the name
+        "private-data/tasks/battery.yaml",  # no `../`: a folder of that name inside this repo
+    ],
+)
+def test_relative_paths_to_other_places_pass(git_repo, terms, text):
+    (git_repo / "a.txt").write_text(text)
+    assert rules(git_repo, terms) == []
+
+
+def test_data_path_that_ends_a_sentence_fails_and_a_longer_name_does_not(git_repo, terms, data_dir):
+    (git_repo / "a.md").write_text(f"The tasks are kept in {data_dir}.\n")
+    (git_repo / "b.md").write_text(f"Old copies: {data_dir}.bak and {data_dir}-old\n")
+    assert rules(git_repo, terms) == [("a.md", "data-path")]
 
 
 @pytest.mark.parametrize("private_id", ["ZQ7", "RX9", "zeta_memo_v3"])
@@ -110,6 +141,80 @@ def test_private_ids_match_exact_tokens_only(git_repo, terms, text):
 def test_ids_too_short_to_be_a_signal_are_not_used():
     terms = privacy.PrivateTerms(ids=["A", "7", "42", "ZQ"])
     assert terms.ids == {"ZQ"}
+
+
+def named(repo: Path, name: str) -> None:
+    """A file with that name and nothing private in its text."""
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("Nothing private in the text.\n")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "zorblatt-industries.md",
+        "notes/Zorblatt_Industries_call.txt",
+        "ZORBLATT.INDUSTRIES.md",
+        "Zorblatt Industries.md",
+        "2026-01-05-quuxley.md",
+        "quuxley_notes.py",
+    ],
+)
+def test_denylisted_term_in_a_file_name_fails(git_repo, terms, name):
+    named(git_repo, name)
+    findings, _ = privacy.check_repo(git_repo, terms)
+    assert [(f.path, f.line, f.rule) for f in findings] == [(name, None, "denylist")]
+    assert str(findings[0]).endswith("(in the file name)")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ZQ7.yaml",
+        "ZQ7_notes.md",
+        "fixtures/RX9-output.json",
+        "zeta_memo_v3.md",
+        "zeta-memo-v3.md",
+        "inputs/zeta.memo.v3.txt",
+    ],
+)
+def test_private_id_in_a_file_name_fails(git_repo, terms, name):
+    named(git_repo, name)
+    assert rules(git_repo, terms) == [(name, "private-id")]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "zorblatt.md",  # one word of a two-word term
+        "quuxleys.md",
+        "prequuxley.txt",
+        "zq7.yaml",  # IDs keep their case
+        "ZQ70.yaml",
+        "AZQ7.md",
+        "zeta_memo_v30.md",
+        "zeta_memo.md",
+    ],
+)
+def test_part_of_a_word_in_a_file_name_is_not_a_match(git_repo, terms, name):
+    named(git_repo, name)
+    assert rules(git_repo, terms) == []
+
+
+def test_staged_mode_checks_file_names_too(git_repo, terms):
+    named(git_repo, "quuxley-plan.md")
+    git(git_repo, "add", "-A")
+    assert rules(git_repo, terms, staged=True) == [("quuxley-plan.md", "denylist")]
+
+
+def test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter():
+    terms = privacy.PrivateTerms(ids=["2026_10"], denylist=["Barlow's Yard"])
+    assert [f.rule for f in terms.scan_name("docs/barlows-yard.md")] == ["denylist"]
+    assert [f.rule for f in terms.scan_name("docs/Barlow's Yard.md")] == ["denylist"]
+    # A date-like ID would match every dated file name, so names are not checked against it.
+    assert terms.scan_name("notes/2026-10-19-standup.md") == []
+    assert [f.rule for f in terms.scan("a.txt", "see 2026_10")] == ["private-id"]
 
 
 def test_no_data_directory_checks_structure_only(git_repo):
@@ -161,55 +266,179 @@ def test_staged_mode_checks_only_what_is_about_to_be_committed(git_repo, terms):
     assert rules(git_repo, terms) == [("old.md", "denylist")]
 
 
-def test_hook_installs_and_is_left_alone_when_foreign(git_repo):
-    hook = privacy.install_hook(git_repo)
-    assert hook == git_repo / ".git" / "hooks" / "pre-commit"
-    assert privacy.HOOK_MARKER in hook.read_text()
-    assert hook.stat().st_mode & stat.S_IXUSR
-    assert privacy.install_hook(git_repo) == hook  # reinstalling our own hook is fine
+def test_hooks_install_and_one_that_is_not_ours_is_left_alone(git_repo):
+    pre_commit, commit_msg = privacy.install_hooks(git_repo)
+    assert pre_commit == git_repo / ".git" / "hooks" / "pre-commit"
+    assert commit_msg == git_repo / ".git" / "hooks" / "commit-msg"
+    for hook in (pre_commit, commit_msg):
+        assert privacy.HOOK_MARKER in hook.read_text()
+        assert hook.stat().st_mode & stat.S_IXUSR
+    assert privacy.install_hooks(git_repo) == [pre_commit, commit_msg]  # reinstalling is fine
 
-    hook.write_text("#!/bin/sh\necho someone else's hook\n")
-    with pytest.raises(privacy.PrivacyError, match="already exists"):
-        privacy.install_hook(git_repo)
-    assert "someone else" in hook.read_text()
+    pre_commit.write_text("#!/bin/sh\necho someone else's hook\n")
+    commit_msg.unlink()
+    with pytest.raises(
+        privacy.PrivacyError,
+        match=r"pre-commit already exists.*--staged.*by hand \(installed: commit-msg\)",
+    ):
+        privacy.install_hooks(git_repo)
+    assert "someone else" in pre_commit.read_text()
+    assert privacy.HOOK_MARKER in commit_msg.read_text()  # the hook that could go in, did
 
 
-def test_hook_does_nothing_in_a_checkout_without_the_harness(git_repo):
-    privacy.install_hook(git_repo)
+def test_hooks_do_nothing_in_a_checkout_without_the_harness(git_repo):
+    privacy.install_hooks(git_repo)
     (git_repo / "notes.md").write_text(TERM)
     git(git_repo, "add", "-A")
-    git(git_repo, "commit", "--quiet", "-m", "no harness here, so the hook steps aside")
+    git(git_repo, "commit", "--quiet", "-m", f"no harness here, so {TERM} gets past both hooks")
     assert git(git_repo, "log", "--oneline").count("\n") == 1
 
 
-def test_hook_blocks_the_commit_when_the_check_fails(git_repo, tmp_path):
-    """With the harness present, the hook's exit status is the check's exit status."""
-    privacy.install_hook(git_repo)
-    (git_repo / "src" / "fuzzy_eval").mkdir(parents=True)
-    (git_repo / "src" / "fuzzy_eval" / "privacy.py").write_text("# stand-in\n")
+def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
+    """A stand-in `uv` that logs each call, keeps the message it was handed, and exits as told.
+
+    Returns the environment to commit with, the log of calls and the copy of the message.
+    """
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    fake_uv = fake_bin / "uv"
-    fake_uv.write_text('#!/bin/sh\necho "$@" > "$UV_ARGS_FILE"\nexit "$UV_EXIT"\n')
-    fake_uv.chmod(0o755)
-    args_file = tmp_path / "uv-args"
+    script = fake_bin / "uv"
+    script.write_text(
+        "#!/bin/sh\n"
+        'echo "$@" >> "$UV_CALLS"\n'
+        'case "$*" in *--message*)\n'
+        "    for last; do :; done\n"
+        '    cat "$last" > "$UV_MESSAGE"\n'
+        '    exit "$UV_MESSAGE_EXIT" ;;\n'
+        "esac\n"
+        'exit "$UV_STAGED_EXIT"\n'
+    )
+    script.chmod(0o755)
+    calls, message = tmp_path / "uv-calls", tmp_path / "uv-message"
     env = {
         **os.environ,
         "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
-        "UV_ARGS_FILE": str(args_file),
+        "UV_CALLS": str(calls),
+        "UV_MESSAGE": str(message),
+        "UV_STAGED_EXIT": "0",
+        "UV_MESSAGE_EXIT": "0",
     }
-    git(git_repo, "add", "-A")
+    return env, calls, message
 
-    def commit(exit_code: str) -> int:
-        return subprocess.run(
-            ["git", "-C", str(git_repo), "commit", "--quiet", "-m", "x"],
-            env={**env, "UV_EXIT": exit_code},
-            capture_output=True,
-        ).returncode
 
-    assert commit("1") != 0
-    assert args_file.read_text().split() == ["run", "--quiet", "fe", "privacy-check", "--staged"]
-    assert commit("0") == 0
+def commit(repo: Path, env: dict[str, str], **exits: str) -> int:
+    return subprocess.run(
+        ["git", "-C", str(repo), "commit", "--quiet", "--allow-empty", "-m", "a message to check"],
+        env={**env, **exits},
+        capture_output=True,
+    ).returncode
+
+
+def harness_stand_in(repo: Path, text: str) -> None:
+    target = repo / "src" / "fuzzy_eval" / "privacy.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(text)
+    git(repo, "add", "-A")
+
+
+STAGED_CALL = ["run", "--quiet", "fe", "privacy-check", "--staged"]
+
+
+def test_pre_commit_hook_blocks_the_commit_when_the_check_fails(git_repo, tmp_path):
+    """With the harness present, the hook's exit status is the check's exit status."""
+    privacy.install_hooks(git_repo)
+    harness_stand_in(git_repo, "# a harness from before commit messages were checked\n")
+    env, calls, _ = fake_uv(tmp_path)
+
+    assert commit(git_repo, env, UV_STAGED_EXIT="1") != 0
+    assert commit(git_repo, env) == 0
+    # The commit-msg hook stepped aside both times: this harness cannot check a message.
+    assert [line.split() for line in calls.read_text().splitlines()] == [STAGED_CALL, STAGED_CALL]
+
+
+def test_commit_msg_hook_hands_over_the_message_and_blocks_when_the_check_fails(git_repo, tmp_path):
+    privacy.install_hooks(git_repo)
+    harness_stand_in(git_repo, f'MARKER = "{privacy.MESSAGE_CHECK_MARKER}"\n')
+    env, calls, message = fake_uv(tmp_path)
+
+    assert commit(git_repo, env, UV_MESSAGE_EXIT="1") != 0
+    staged_call, message_call = (line.split() for line in calls.read_text().splitlines())
+    assert staged_call == STAGED_CALL
+    assert message_call[:-1] == ["run", "--quiet", "fe", "privacy-check", "--message"]
+    assert Path(message_call[-1]).is_absolute()
+    assert message.read_text().strip() == "a message to check"
+    assert git(git_repo, "rev-list", "--all") == ""  # nothing was committed
+    assert commit(git_repo, env) == 0
+
+
+def test_commit_message_is_checked_and_the_line_is_named(terms, data_dir):
+    text = f"Tidy the loader\n\nFound while working on ZQ7 for {TERM}.\nSee {data_dir}/tasks.\n"
+    findings = privacy.scan_message(text, terms)
+    assert [(f.path, f.line, f.rule, f.detail) for f in findings] == [
+        ("commit message", 4, "data-path", str(data_dir)),
+        ("commit message", 3, "private-id", "ZQ7"),
+        ("commit message", 3, "denylist", TERM),
+    ]
+    assert privacy.scan_message("Tidy the loader\n\nNo behaviour change.\n", terms) == []
+
+
+def test_text_below_the_scissors_line_is_left_to_the_file_check(terms):
+    text = (
+        "Tidy the loader\n"
+        "# On branch quuxley-work\n"
+        f"# {privacy.SCISSORS}\n"
+        "# Do not modify or remove the line above.\n"
+        "diff --git a/notes.md b/notes.md\n"
+        f"+We met {TERM} last week.\n"
+    )
+    findings = privacy.scan_message(text, terms)
+    # The comment line is checked, because git keeps comment lines with some settings.
+    assert [(f.line, f.rule, f.detail) for f in findings] == [(2, "denylist", "quuxley")]
+
+    # Only the line git itself writes cuts the message: a comment mark, then the scissors.
+    quoted = f"The editor shows a line like {privacy.SCISSORS}\nFor {TERM}.\n"
+    assert [f.line for f in privacy.scan_message(quoted, terms)] == [2]
+    bare = f"Tidy the loader\n{privacy.SCISSORS}\nFor {TERM}.\n"
+    assert [f.line for f in privacy.scan_message(bare, terms)] == [3]
+
+
+def test_cli_checks_a_commit_message_file(monkeypatch, tmp_path, data_dir):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data_dir))
+    message = tmp_path / "COMMIT_EDITMSG"
+    message.write_text(f"Fix the loader\n\nFor {TERM}.\n")
+    result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
+    assert result.exit_code == 1
+    assert "commit message:3: denylist" in result.output
+
+    message.write_text("Fix the loader\n")
+    result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
+    assert result.exit_code == 0, result.output
+    assert "privacy-check passed: the commit message, no findings" in result.output
+
+
+def test_cli_message_check_without_a_data_directory_says_nothing_private_was_checked(tmp_path):
+    message = tmp_path / "COMMIT_EDITMSG"
+    message.write_text(f"About {TERM} and ZQ7\n")
+    result = CliRunner().invoke(app, ["privacy-check", "--message", str(message)])
+    assert result.exit_code == 0, result.output
+    assert "FUZZY_EVAL_DATA is not set" in result.output
+
+
+def test_cli_message_check_fails_clearly_on_a_missing_file_or_mixed_options(tmp_path):
+    missing = CliRunner().invoke(app, ["privacy-check", "--message", str(tmp_path / "nowhere")])
+    assert missing.exit_code == 2
+    assert "cannot read the commit message" in missing.output
+    both = CliRunner().invoke(app, ["privacy-check", "--staged", "--message", str(tmp_path)])
+    assert both.exit_code == 2
+    assert "give one of them" in both.output
+
+
+def test_cli_installs_both_hooks(monkeypatch, git_repo):
+    monkeypatch.setattr("fuzzy_eval.cli.REPO_ROOT", git_repo)
+    result = CliRunner().invoke(app, ["privacy-check", "--install-hook"])
+    assert result.exit_code == 0, result.output
+    assert "Installed pre-commit hook" in result.output
+    assert "Installed commit-msg hook" in result.output
+    assert (git_repo / ".git" / "hooks" / "commit-msg").is_file()
 
 
 def test_cli_passes_on_this_repo_without_a_data_directory():

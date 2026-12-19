@@ -46,7 +46,10 @@ fuzzy-eval-private/              # never public; path = $FUZZY_EVAL_DATA
 ## 3. Privacy guard
 
 - `fe privacy-check` fails if any file tracked in this repo contains: a path under `$FUZZY_EVAL_DATA`; any task ID or input ID listed in the private repo; any term from a private denylist (`$FUZZY_EVAL_DATA/privacy/denylist.txt`, one term per line, such as client and company names), matched as whole words, case-insensitive.
-- Install it as a pre-commit hook. CI runs it with an empty denylist (CI never sees private data).
+- A file's name is checked as well as its contents. In a name, a term's words may be joined by spaces, hyphens, underscores or dots (`acme-corp_notes.md` holds "Acme Corp"), and an ID may be spelled with any of them (`zeta-memo-v3.md` holds `zeta_memo_v3`). Words run together (`AcmeCorp.md`) are not split, and an ID with no letter in it is not looked for in names.
+- The data path is caught written in full, from the home directory (`~/`, `$HOME/`, `${HOME}/`), or as a `../` path that ends in the data directory (`../<dir>`, `../../<parent>/<dir>`).
+- `fe privacy-check --message <file>` applies the same rules to a commit message. Text below git's scissors line is the diff, which the file check covers.
+- `fe privacy-check --install-hook` installs two git hooks: `pre-commit` checks the staged files and `commit-msg` checks the message. Neither sees a pull request's title or description, or a message written on the hosting site; those are checked by hand. CI runs the file check with an empty denylist (CI never sees private data).
 - Every task has `privacy: private | public`. The runner refuses to write outputs of a private task anywhere except `$FUZZY_EVAL_DATA/results/`.
 
 ## 4. Schemas
