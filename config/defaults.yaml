@@ -14,7 +14,8 @@ samples:
   side_by_side: 1
   automated: 3
 
-# A real run stops once spend passes this, and will not start if its estimate is higher.
+# A real run will not start if its worst-case estimate is higher than this, and stops once
+# spend reaches it.
 max_run_usd: 25
 
 # Retries with backoff on rate limits and server errors (done by the API client library).

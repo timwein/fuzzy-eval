@@ -46,7 +46,11 @@ fuzzy-eval-private/              # never public; path = $FUZZY_EVAL_DATA
 ## 3. Privacy guard
 
 - `fe privacy-check` fails if any file tracked in this repo contains: a path under `$FUZZY_EVAL_DATA`; any task ID or input ID listed in the private repo; any term from a private denylist (`$FUZZY_EVAL_DATA/privacy/denylist.txt`, one term per line, such as client and company names), matched as whole words, case-insensitive.
-- Install it as a pre-commit hook. CI runs it with an empty denylist (CI never sees private data).
+- A term or an ID is also matched by its words, whatever joins them. A word is a run of letters and digits, so "Acme Corp" is found in `acme-corp_notes.md`, `ACME_CORP_URL` and `acme.corp`, and `zeta_memo_v3` in `zeta-memo-v3.md` and `zeta_memo_v3_old`. An apostrophe in a term may be left out (`barlows-yard` holds "Barlow's Yard"), and one after a term does not hide it (`Acme's plan.md`). Words run together (`AcmeCorp`) are not split, IDs keep their case, and an ID with no letter in it is only looked for as written. Punctuation at either end of a term is not one of its words, so a term such as `C++` is also found as the word `c`.
+- A file's name is checked as well as its contents, by its words.
+- The data path is caught written in full, from the home directory (`~/`, `$HOME/`, `${HOME}/`), or as a `../` path that ends in the data directory (`../<dir>`, `../../<parent>/<dir>`).
+- `fe privacy-check --message <file>` applies the same rules to a commit message. Every line of the message file is read, including comment lines and the diff that `git commit -v` adds below its scissors line: git drops those only with some settings, and a hook cannot see which. When a finding is on such a line, commit with `-m` or `-F` and without `-v`.
+- `fe privacy-check --install-hook` installs two git hooks: `pre-commit` checks the staged files and `commit-msg` checks the message. Both run for `git commit`, with or without `--amend`; a merge commit runs `commit-msg` only. Neither runs for `git cherry-pick`, `git revert`, `git rebase`, `git am`, a fast-forward merge or `git commit --no-verify`, and neither sees a pull request's title or description, or a message written on the hosting site; those are checked by hand. Where `FUZZY_EVAL_DATA` is not set in the environment git runs in, the hooks check paths only and say so. CI runs the file check with an empty denylist (CI never sees private data).
 - Every task has `privacy: private | public`. The runner refuses to write outputs of a private task anywhere except `$FUZZY_EVAL_DATA/results/`.
 
 ## 4. Schemas
@@ -68,12 +72,12 @@ grading:
   method: side_by_side       # side_by_side | answer_key_judge | brier | consensus_skill | event_overlap | rank_corr | slack | human_quiz
   notes: What a strong answer does (shown to the human grader after they pick, never to the model).
   answer_key: null           # required for answer_key_judge and replay
-resolves: null               # or {date: 2027-03-31, question: "...", source: "..."} for forecast-like tasks
+resolves: null               # or {date: 2027-03-31, question: "...", source: "..."}; required for brier and consensus_skill
 phase1: false                # optional; marks tasks in the phase 1 sanity run
 status: ready                # ready | needs_inputs | needs_review | needs_writing | retired
 ```
 
-Validation: unique `id`+`version`; every input ID exists in the manifest; `answer_key` present when the method needs it; `status: ready` only if all inputs have snapshots with matching hashes.
+Validation: unique `id`+`version`; every input ID exists in the manifest; `answer_key` present when the method needs it; `resolves` present when the method scores a forecast (`brier`, `consensus_skill`); `status: ready` only if all inputs have snapshots with matching hashes.
 
 ### 4.2 Input manifest (`inputs/MANIFEST.yaml`)
 
@@ -102,11 +106,15 @@ tools, system_prompt_id, prompt_sha256, inputs_sha256,
 sample_index,
 messages_sent_sha256,        # the full request, hashed; the request itself is stored alongside
 response_text, tool_calls[], stop_reason,
-usage {input, output, cache_read, cache_write}, cost_usd, latency_s,
+usage {input, output, cache_read, cache_write},
+usage_estimated,             # true when usage and cost_usd include an estimate for a request that failed
+cost_usd, latency_s,
 error (null or message)
 ```
 
 `results/runs/<run_id>/run.json` holds the run config (models, suites, arms, caps) and summary totals.
+
+A record is one line of JSON, ended by a line feed. Readers of this file and of the forecast record split on the line feed only: U+2028, U+2029 and U+0085 can sit unescaped inside a JSON string, and a model output may hold one.
 
 ### 4.4 Grades (`results/grades/<grading_id>.json`)
 
@@ -126,15 +134,19 @@ consensus_probability, consensus_source, consensus_as_of,
 tools (on|off), resolved_outcome (null|0|1), resolved_at
 ```
 
+An outcome is recorded on or after `resolution_date`. `fe forecast resolve` refuses an earlier one unless `--force` is given, which is for a question that settled early. A forced outcome is scored like any other.
+
 ## 5. Runner
 
 - **Context assembly.** System prompt = `config/system_prompts/<id>.txt` with `{as_of}` filled from the task. User turn = each input wrapped as `<document id="..." title="...">...</document>`, in manifest order, then the task prompt. Nothing else.
 - **Prompt caching** on the input block for long documents; it cuts cost on repeated samples and multiple models.
 - **Tools.** `none`: no tools offered. `search`: the API's web search tool. `search_code`: web search plus code execution. Tool settings come from the run, never from the model's choice.
 - **Samples.** Default 1 sample per task per model for side-by-side; `n` configurable for automated modules (default 3) to measure variance.
+- **Frozen prompts.** The first real run that gets an output from a task version freezes its prompt. When the prompt in the task file no longer matches the one that ran, `fe run` (and `fe cost estimate`, and `--dry-run`) skips the task and names that run; the changed task needs a new version, or its old prompt back. A mock run or a failed call freezes nothing. Only the prompt is compared here: a changed inputs list or grading spec is not caught at run time. Records are read from the directory their `run.json` is in, and the run is named as that directory is, so a renamed run directory still counts.
+- **Results that cannot be read.** A record cut off when a run was stopped, any other line that is not a record, a damaged `run.json`, and records left without a `run.json` are each reported by file, and by line where there is one. Every record that can be read is still used. A prompt frozen only by what was lost would go unnoticed, so `fe run` refuses a real run while there are any, before any model call; a dry run, a mock run and `fe cost estimate` go ahead and print the warning.
 - **Reliability.** Retries with backoff on rate limits and server errors; a failed call writes a record with `error` set and never a silent gap.
 - **Batch mode.** Optional use of the batch API for large automated suites (cheaper, slower).
-- **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output; the runner stops when spend passes `max_run_usd`.
+- **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output. It also gives a worst case, in which every call uses all of `max_tokens` and the cache never helps. `fe run` refuses a real run whose worst case is over `max_run_usd`, before any model call is made, and saves both figures in `run.json`. The worst case is a ceiling only with tools off: a tool-using call can take up to `max_pause_resumes` + 1 requests, each allowed `max_tokens` of output and each resending what the searches returned, and the worst case prices one. (Counting tokens for the estimate does send the requests to the API's token-counting endpoint, unless `--offline` or `--mock` is given.) During a run, the runner stops once spend reaches `max_run_usd`; the call that crosses the cap is not cut short. A failed call reports no usage but may still be billed, so it is counted at the estimated input tokens of its request (three characters per token), on top of any usage the API did report, and its record has `usage_estimated: true`. Output written before a failure is not known and is not counted. That figure is rough: it can be well off for a long prompt, a cached prefix or a tool turn that fails on a later request, and it is counted even when the API billed nothing for the failure. A run's total, and so a report's spend, includes it.
 - **Mock client.** Deterministic fake responses keyed on prompt hash; used by all tests.
 
 ## 6. Grading
@@ -145,6 +157,7 @@ tools (on|off), resolved_outcome (null|0|1), resolved_at
 - Per item: the task prompt; two outputs labeled A and B in random order; buttons A, B, Tie; a one-line reason box; a timer. The grading notes appear only after a choice is made.
 - Progress saved in the browser's local storage, and a "Download grades" button exports the grades JSON.
 - `fe grade ingest <file>` validates and stores it under `results/grades/`.
+- The grader is a person, or a model that is not in the comparison (rule 8). `fe grade build` and `fe grade ingest` refuse a grader that names either compared model by API ID or registry name, in any case. If grades by such a grader, or grades that do not fit their key, are found in the store anyway, `fe score` and `fe report` stop and name the file: they are not scored, and not left out quietly.
 
 ### 6.2 Answer-key judge
 
@@ -204,7 +217,7 @@ fe run --suite battery --models opus,haiku [--tools none|search|search_code] [--
 fe grade build --run <id> --compare <A> <B>
 fe grade ingest <grades.json>
 fe judge run --run <id> --judge <model>
-fe forecast add | resolve | list
+fe forecast add | resolve [--force] | list
 fe score --run <id>
 fe report --month YYYY-MM
 fe ledger add | resolve | list --due

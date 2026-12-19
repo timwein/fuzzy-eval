@@ -82,6 +82,9 @@ class RunRecord(Record):
     tool_calls: list[ToolCall]
     stop_reason: str | None
     usage: Usage
+    #: True when `usage` and `cost_usd` include an estimate: the input tokens of a request
+    #: that failed, which reports no usage of its own.
+    usage_estimated: bool = False
     cost_usd: float
     latency_s: float
     error: str | None
@@ -119,6 +122,9 @@ class RunConfig(Record):
     effort: str
     max_run_usd: float
     estimated_usd: float | None = None
+    #: The estimate if every call used all of max_tokens and the cache never helped. A real
+    #: run starts only when this is within max_run_usd.
+    worst_case_usd: float | None = None
     mock: bool = False
 
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from fuzzy_eval.config import ConfigError
-from fuzzy_eval.io.results import read_jsonl
+from fuzzy_eval.io.results import jsonl_lines, read_jsonl
 from fuzzy_eval.runner.context import sha256_text
 from fuzzy_eval.schemas.forecasts import Forecast
 from fuzzy_eval.schemas.runs import Arm, RunRecord, RunSummary
@@ -207,13 +207,22 @@ def add(results_dir: Path, forecast: Forecast) -> Forecast:
 
 
 def resolve(
-    results_dir: Path, forecast_id: str, outcome: int, now: dt.datetime | None = None
+    results_dir: Path,
+    forecast_id: str,
+    outcome: int,
+    now: dt.datetime | None = None,
+    *,
+    force: bool = False,
 ) -> Forecast:
-    """Record how a forecast turned out. Every other line of the record is left as it is."""
+    """Record how a forecast turned out. Every other line of the record is left as it is.
+
+    An outcome recorded before the resolution date is usually a slip, and it would be scored,
+    so it is refused unless `force` is set. The date is today's, or that of `now` when given.
+    """
     if outcome not in (0, 1):
         raise ForecastError("the outcome must be 0 (it did not happen) or 1 (it happened)")
     path = forecasts_path(results_dir)
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines = jsonl_lines(path.read_text(encoding="utf-8")) if path.is_file() else []
     for index, line in enumerate(lines):
         if not line.strip():
             continue
@@ -228,6 +237,12 @@ def resolve(
             raise ForecastError(
                 f"{forecast_id} was already resolved as {forecast.resolved_outcome}{when}. "
                 f"To correct a mistake, edit its line in {path}"
+            )
+        day = today() if now is None else now.astimezone().date()
+        if forecast.resolution_date > day and not force:
+            raise ForecastError(
+                f"{forecast_id} resolves on {forecast.resolution_date}, and today is {day}. "
+                "If the outcome is already settled, pass --force to record it now"
             )
         forecast = forecast.model_copy(
             update={"resolved_outcome": outcome, "resolved_at": now or dt.datetime.now(dt.UTC)}

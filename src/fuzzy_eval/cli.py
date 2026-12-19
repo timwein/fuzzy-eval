@@ -138,29 +138,55 @@ def version() -> None:
 @app.command("privacy-check")
 def privacy_check(
     staged: Annotated[
-        bool, typer.Option("--staged", help="Check staged changes only, as the hook does.")
+        bool,
+        typer.Option("--staged", help="Check staged changes only, as the pre-commit hook does."),
     ] = False,
+    message: Annotated[
+        Path | None,
+        typer.Option(
+            "--message",
+            help="Check a commit message file instead of the files, as the commit-msg hook does.",
+        ),
+    ] = None,
     install_hook: Annotated[
-        bool, typer.Option("--install-hook", help="Install the check as the pre-commit hook.")
+        bool,
+        typer.Option(
+            "--install-hook", help="Install the check as the pre-commit and commit-msg hooks."
+        ),
     ] = False,
 ) -> None:
-    """Fail if this repository contains private paths, IDs or denylisted terms."""
+    """Fail if this repo, or a commit message, holds private paths, IDs or denylisted terms."""
+    if staged and message is not None:
+        raise fail("--staged and --message check different things; give one of them", code=2)
     try:
         if install_hook:
-            typer.echo(f"Installed pre-commit hook: {privacy.install_hook(REPO_ROOT)}")
+            for hook in privacy.install_hooks(REPO_ROOT):
+                typer.echo(f"Installed {hook.name} hook: {hook}")
             return
         try:
             data_dir = data_dir_from_env()
         except DataPathError as exc:
             raise fail(str(exc)) from exc
         terms = privacy.PrivateTerms.load(data_dir)
-        findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
+        git_wrote: set[int] = set()
+        if message is not None:
+            try:
+                text = message.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                raise fail(f"cannot read the commit message at {message}: {exc}", code=2) from exc
+            findings = privacy.scan_message(text, terms)
+            git_wrote = privacy.lines_git_wrote(text)
+            scope = "the commit message"
+        else:
+            findings, checked = privacy.check_repo(REPO_ROOT, terms, staged=staged)
+            scope = count(checked, "staged file" if staged else "file")
     except ConfigError as exc:
         raise fail(str(exc), code=2) from exc
 
     for finding in findings:
         typer.echo(str(finding))
-    scope = count(checked, "staged file" if staged else "file")
+    if any(finding.line in git_wrote for finding in findings):
+        typer.echo(f"note: {privacy.GIT_WROTE_ADVICE}")
     if data_dir is None:
         typer.echo(f"note: {DATA_ENV} is not set, so no denylist or private IDs were checked")
     if findings:
@@ -275,6 +301,13 @@ def make_plan(
         for item in plan.skipped:
             reasons = "; ".join(item.reasons)
             typer.echo(f"  {item.task_id} v{item.task_version}: {reasons}", err=True)
+    if plan.unreadable_results:
+        typer.echo(
+            "Some earlier results could not be read, so a prompt they froze may go unnoticed:",
+            err=True,
+        )
+        for problem in plan.unreadable_results:
+            typer.echo(f"  {problem}", err=True)
     return plan, defaults, registry
 
 
@@ -288,6 +321,10 @@ def price(
         return estimate(plan.calls, client.count_tokens, defaults, registry, exact=True)
     except (ConfigError, ClientError) as exc:
         raise fail(f"could not count tokens: {exc}") from exc
+
+
+#: What to do about a plan whose worst case is over the cap.
+OVER_CAP_ADVICE = "Run fewer tasks, models or samples, or raise the cap in config/defaults.yaml."
 
 
 def print_estimate(plan: Plan, result: Estimate, defaults: Defaults) -> None:
@@ -361,7 +398,13 @@ def cost_estimate(
             client = AnthropicClient(defaults.max_retries, defaults.max_pause_resumes)
         except ConfigError:
             typer.echo(f"note: {API_KEY_ENV} is not set, so token counts are approximate")
-    print_estimate(plan, price(plan, defaults, registry, client), defaults)
+    result = price(plan, defaults, registry, client)
+    print_estimate(plan, result, defaults)
+    if result.worst_case_usd > defaults.max_run_usd:
+        typer.echo(
+            "The worst case is over the cap, so `fe run` would refuse this plan before making "
+            f"a model call. {OVER_CAP_ADVICE}"
+        )
 
 
 @app.command()
@@ -403,6 +446,14 @@ def run(
         typer.echo(json.dumps(list(requests.values()), indent=2, ensure_ascii=False))
         return
 
+    if not mock and plan.unreadable_results:
+        # A dry run, a mock run and an estimate spend nothing, so they only warn. A real run
+        # could send a changed prompt under a version that has already run.
+        raise fail(
+            "earlier results could not be read (listed above), so it cannot be told which "
+            "prompts are frozen. No model call was made. Fix those files, then run again."
+        )
+
     try:
         results_dir = repo.results_dir
         client: Client = (
@@ -414,11 +465,12 @@ def run(
         raise fail(str(exc)) from exc
     result = price(plan, defaults, registry, None if mock else client)
     print_estimate(plan, result, defaults)
-    if not mock and result.cost_usd > defaults.max_run_usd:
+    if not mock and result.worst_case_usd > defaults.max_run_usd:
+        # Refused on the worst case, not the expected cost: a real run must not be able to
+        # pass the cap even if every call runs to its limit.
         raise fail(
-            f"the estimate of ${result.cost_usd:,.2f} is over max_run_usd "
-            f"(${defaults.max_run_usd:,.2f}). Nothing was sent. Run fewer tasks, models or "
-            "samples, or raise the cap in config/defaults.yaml."
+            f"the worst case of ${result.worst_case_usd:,.2f} is over max_run_usd "
+            f"(${defaults.max_run_usd:,.2f}). No model call was made. {OVER_CAP_ADVICE}"
         )
 
     def progress(done: int, total: int, record: RunRecord) -> None:
@@ -438,6 +490,7 @@ def run(
             registry,
             mock=mock,
             estimated_usd=result.cost_usd,
+            worst_case_usd=result.worst_case_usd,
             progress=progress,
         )
     except ConfigError as exc:
@@ -448,6 +501,11 @@ def run(
         f"{totals.calls_planned} calls made, {totals.errors} failed, ${totals.cost_usd:,.2f}"
         f"{' (mock client: no real spend)' if mock else ''}."
     )
+    if totals.errors:
+        typer.echo(
+            "A failed call reports no usage, so each one is counted at the estimated input "
+            "tokens of its request (usage_estimated in the records)."
+        )
     if summary.note:
         typer.echo(f"Note: {summary.note}. Not sent: {count(len(summary.not_run), 'call')}.")
     if totals.model_id_mismatches:
@@ -797,11 +855,15 @@ def forecast_resolve(
         int,
         typer.Option("--outcome", min=0, max=1, help="1 if it happened, 0 if it did not."),
     ],
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Record the outcome before the forecast's resolution date."),
+    ] = False,
 ) -> None:
-    """Record how a forecast turned out."""
+    """Record how a forecast turned out. Before its resolution date this needs --force."""
     repo = writable_repo()
     try:
-        forecast = forecast_record.resolve(repo.results_dir, forecast_id, outcome)
+        forecast = forecast_record.resolve(repo.results_dir, forecast_id, outcome, force=force)
         resolved = sum(
             1
             for other in forecast_record.load(repo.results_dir)
@@ -810,6 +872,11 @@ def forecast_resolve(
     except ConfigError as exc:
         raise fail(str(exc)) from exc
     typer.echo(f"Resolved {forecast.forecast_id} as {outcome}: {forecast.question}")
+    if forecast.resolution_date > forecast_record.today():
+        typer.echo(
+            f"    Recorded before its resolution date, {forecast.resolution_date}, "
+            "because --force was given."
+        )
     typer.echo(
         f"    The forecast was {forecast.probability:g}; squared error "
         f"{(forecast.probability - outcome) ** 2:.4f}."

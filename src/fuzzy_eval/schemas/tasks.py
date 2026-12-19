@@ -60,6 +60,10 @@ class GradingMethod(StrEnum):
     HUMAN_QUIZ = "human_quiz"
 
 
+#: Methods that score a forecast against its outcome. Such a task must say what it resolves on.
+FORECAST_METHODS = frozenset({GradingMethod.BRIER, GradingMethod.CONSENSUS_SKILL})
+
+
 class TaskStatus(StrEnum):
     READY = "ready"
     NEEDS_INPUTS = "needs_inputs"
@@ -103,6 +107,15 @@ class Task(Strict):
         )
         if needs_key and self.grading.answer_key in (None, "", [], {}):
             raise ValueError("grading.answer_key is required for answer_key_judge and replay tasks")
+        return self
+
+    @model_validator(mode="after")
+    def _resolves_when_the_method_scores_a_forecast(self) -> Task:
+        if self.grading.method in FORECAST_METHODS and self.resolves is None:
+            raise ValueError(
+                "resolves is required for brier and consensus_skill tasks: "
+                "a forecast needs a date, a question and a source"
+            )
         return self
 
     @property

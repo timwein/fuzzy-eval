@@ -14,7 +14,7 @@ from pathlib import Path
 from markdown_it import MarkdownIt
 
 from fuzzy_eval.config import ModelSpec
-from fuzzy_eval.grading.pairs import GradingError, Pair, Selection, select_pairs
+from fuzzy_eval.grading.pairs import GradingError, Pair, Selection, check_grader, select_pairs
 from fuzzy_eval.io.results import write_json
 from fuzzy_eval.schemas.grades import GradingKey
 from fuzzy_eval.schemas.runs import ModelRef, RunRecord
@@ -112,6 +112,7 @@ def build_grading(
     seed: int | None = None,
 ) -> Built:
     """Write grade.html and, apart from it, key.json with the A/B mapping."""
+    check_grader(grader, baseline, candidate)
     seed = secrets.randbits(32) if seed is None else seed
     selection = select_pairs(loaded, records, baseline, candidate, seed, only)
     if not selection.pairs:

@@ -200,3 +200,438 @@ built and when a forecast is read from an output).
   and build and cache directories.
 - The shared git hooks directory has a `pre-commit` hook that runs the privacy check. It does
   nothing in a checkout that lacks the harness.
+
+# Review fixes after phase 1: plan and verification rubric
+
+A review of steps 1 to 8 found five thin spots. This change fixes them. Every rubric line was
+graded on 2026-12-18 against the test or command named beside it.
+
+## Plan
+
+- [x] F1 Privacy check: file names, more spellings of the data path, commit messages.
+  `privacy.py`, `cli.py` (`privacy-check`), `tests/test_privacy.py`, `README.md`, `SPEC.md`
+  section 3.
+- [x] F2 Replace the assertion in `tests/test_runner.py` that compared a value with itself.
+- [x] F3 A model that is being compared cannot be the grader. `grading/pairs.py`,
+  `grading/ingest.py`, `grading/page.py`, `tests/test_grading.py`, `SPEC.md` section 6.1.
+- [x] F4 `fe run` refuses a task whose prompt changed without a new version. `runner/run.py`,
+  `io/results.py`, `tests/test_runner.py`, `tests/test_forecasts.py`, `SPEC.md` section 5.
+- [x] F5 Cost cap: a failed call counts its estimated input tokens, and a real run is refused
+  up front on the worst-case estimate. `runner/run.py`, `schemas/runs.py`, `cli.py`,
+  `config/defaults.yaml` (comment), `SPEC.md` sections 4.3 and 5, `tests/test_runner.py`.
+
+## Rubric, graded
+
+### F1: privacy check (`tests/test_privacy.py`: 70 tests, 33 before)
+
+- [x] 1.1 A file whose name holds a denylisted term fails, whether its words are joined by
+  spaces, hyphens, underscores or dots, in any case. PASS:
+  `test_denylisted_term_in_a_file_name_fails`, six names.
+- [x] 1.2 A file whose name holds a private ID fails, as written and with `-` in place of `_`.
+  PASS: `test_private_id_in_a_file_name_fails`, six names.
+- [x] 1.3 Part of a word in a file name is not a match. PASS:
+  `test_part_of_a_word_in_a_file_name_is_not_a_match`, eight names.
+- [x] 1.4 The finding names the file and says the match is in its name. Staged mode checks
+  names too. PASS: the 1.1 test reads the finding; `test_staged_mode_checks_file_names_too`.
+- [x] 1.5 `$HOME/...` and `${HOME}/...` spellings of the data path fail. PASS:
+  `test_home_relative_spelling_of_the_data_path_fails`, three spellings.
+- [x] 1.6 A `../` path that ends in the data directory fails, with one `../` or several. A
+  sibling directory with a longer name passes. PASS:
+  `test_relative_spelling_of_the_data_path_fails`, `test_relative_paths_to_other_places_pass`.
+- [x] 1.7 A data path that ends a sentence fails. The same path with a file extension added is
+  a different name and passes. PASS:
+  `test_data_path_that_ends_a_sentence_fails_and_a_longer_name_does_not`.
+- [x] 1.8 `fe privacy-check --message FILE` fails on a denylisted term, a private ID or a data
+  path in a commit message, names the line, and passes a clean message. PASS:
+  `test_commit_message_is_checked_and_the_line_is_named`,
+  `test_cli_checks_a_commit_message_file`.
+- [x] 1.9 Text below git's scissors line is ignored. Comment lines above it are checked. PASS:
+  `test_text_below_the_scissors_line_is_left_to_the_file_check`. Only the line git writes (a
+  comment mark, then the scissors) cuts the message. *Superseded in part three (F9): git
+  keeps that text unless the commit was started with `-v`, so every line is now checked.*
+- [x] 1.10 With no data directory, the message check passes and says that nothing private was
+  checked. PASS:
+  `test_cli_message_check_without_a_data_directory_says_nothing_private_was_checked`.
+- [x] 1.11 `--install-hook` installs `pre-commit` and `commit-msg`. A hook that is not ours is
+  left alone and named. Installing again is fine. PASS:
+  `test_hooks_install_and_one_that_is_not_ours_is_left_alone`, `test_cli_installs_both_hooks`.
+- [x] 1.12 The `commit-msg` hook blocks a commit when the check fails, hands the check the
+  message file, and does nothing in a checkout without the harness or with an older one.
+  PASS: `test_commit_msg_hook_hands_over_the_message_and_blocks_when_the_check_fails`,
+  `test_pre_commit_hook_blocks_the_commit_when_the_check_fails` (older harness),
+  `test_hooks_do_nothing_in_a_checkout_without_the_harness`. By hand: the installed hook,
+  run on a message that holds a private ID, exits 1; on a clean message, 0.
+- [x] 1.13 `fe privacy-check` passes on this repo with no data directory (the CI case) and with
+  the real one (manual). PASS: `test_cli_passes_on_this_repo_without_a_data_directory`; with
+  the real data directory, "privacy-check passed: 64 files, no findings".
+- [x] 1.14 The privacy tests that were there before still pass, with the hook tests updated for
+  the second hook. PASS: all 70 pass.
+
+### F2: the empty assertion
+
+- [x] 2.1 The test compares the saved estimate with one worked out separately from the same
+  plan, and it fails when the estimate is not saved. PASS:
+  `test_cli_mock_run_writes_records_under_the_data_repo`; with the saved value forced to 0 the
+  test fails ("assert 0.0 == 1.858...").
+
+### F3: the grader (`tests/test_grading.py`: 46 tests, 34 before)
+
+- [x] 3.1 `fe grade ingest` rejects a grades file whose grader is either compared model, by ID
+  or registry name, in any case. Nothing is stored. PASS:
+  `test_ingest_rejects_a_grader_that_is_one_of_the_models_compared`, five graders;
+  `test_cli_refuses_a_grader_that_is_being_compared_at_build_and_at_ingest`.
+- [x] 3.2 A person and a third model are accepted as graders. PASS:
+  `test_ingest_accepts_a_person_or_a_model_outside_the_comparison`, four graders.
+- [x] 3.3 `fe grade build` refuses to build a page whose grader is one of the compared models.
+  PASS: `test_a_page_is_not_built_for_a_grader_that_is_one_of_the_models_compared` and the CLI
+  test in 3.1. Grades that reach the store some other way are refused when read back:
+  `test_stored_grades_by_a_compared_model_are_not_scored`.
+
+### F4: a changed prompt
+
+- [x] 4.1 After a real run, a task whose prompt changed without a new version is skipped by
+  `fe run`, `fe cost estimate` and `--dry-run`, with the earlier run named. Other tasks run.
+  PASS: `test_a_prompt_changed_after_a_real_run_needs_a_new_version`,
+  `test_cli_names_the_run_that_froze_a_changed_prompt`.
+- [x] 4.2 With a new version, the task runs. PASS: same test.
+- [x] 4.3 With the original prompt restored, the task runs. PASS: same test.
+- [x] 4.4 A mock run does not freeze a prompt, and neither does a call that failed. PASS:
+  `test_mock_runs_and_failed_calls_do_not_freeze_a_prompt`,
+  `test_a_run_that_stopped_before_its_first_call_freezes_nothing`.
+- [x] 4.5 With no results yet, nothing is refused. PASS: first assertion of the 4.1 test, and
+  `test_dry_run_works_on_the_examples_without_a_data_directory`.
+
+### F5: the cost cap (`tests/test_runner.py`: 58 tests, 51 before)
+
+- [x] 5.1 A failed call's record counts the estimated input tokens of the request that failed,
+  priced at the model's input rate, and is marked `usage_estimated`. PASS:
+  `test_a_failed_call_writes_a_record_with_the_error_and_the_run_goes_on`.
+- [x] 5.2 Usage the API did report for a failed call is kept and added to. PASS:
+  `test_partial_usage_from_a_failed_resume_is_still_recorded_and_priced`.
+- [x] 5.3 A successful call's usage is the API's own, with `usage_estimated` false. PASS:
+  `test_example_suite_runs_on_two_mock_models_with_every_spec_field`.
+- [x] 5.4 Run totals and the cap include the estimate. PASS:
+  `test_failed_calls_count_toward_the_cost_cap` and the totals lines of the 5.1 test. With the
+  estimate removed, all three tests fail.
+- [x] 5.5 A real run whose worst-case estimate is over `max_run_usd` is refused before any model
+  call is made, including one whose expected estimate is under the cap. PASS:
+  `test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap` (expected under, worst over),
+  `test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap` (both over). With the old
+  comparison restored, the first of these fails.
+- [x] 5.6 A real run whose worst case is under the cap goes ahead. A mock run is never refused.
+  PASS: `test_cli_real_run_under_the_cap_goes_ahead`; the mock half of the 5.5 test.
+- [x] 5.7 `fe cost estimate` says when `fe run` would refuse the plan. PASS:
+  `test_cli_cost_estimate_says_when_a_run_would_be_refused`.
+- [x] 5.8 `SPEC.md` sections 4.3 and 5 describe the new field and the cap rule, and the
+  every-field test knows the new field. PASS: read; `SPEC_FIELDS` holds `usage_estimated`.
+
+### Across the change
+
+- [x] X.1 `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest` pass with no
+  data directory and no key, and no test is skipped. PASS: 284 passed, 0 skipped, exit 0. Each
+  of the six commits also passes on its own, checked out one at a time (228, 265, 265, 277,
+  281, 284 tests).
+- [x] X.2 `uv run fe privacy-check` passes with the real data directory. PASS: 64 files, no
+  findings. `fe validate` on the real data: no issues.
+- [x] X.3 The commands still work end to end on the examples with the mock client. PASS, on a
+  copy of `examples/`: validate, estimate, dry run (wrote nothing), run (18 of 18 calls, 25
+  fields a record), grade build (no model name and no outside address in the page), ingest,
+  score, report. A compared model as grader was refused and nothing stored. With the copy's
+  run marked as real and one prompt edited in place, estimate and run skipped that task and
+  named the run; with its version bumped it ran.
+- [x] X.4 CI passes on the pull request. PASS: both checks passed on the pull request's first
+  push.
+
+## Review
+
+**What was checked by hand, beyond the tests.** With the real data directory: an untracked
+file named after a denylisted term, one named after a private ID, and a file holding the data
+path spelled four ways each produced a finding, and a sibling directory with a longer name
+produced none. The probe files were removed. Both hooks ran on every commit of this change.
+
+**Not covered. Each is a known limit, not an oversight.**
+
+- No hook sees a pull request's title or description, or a commit message written on the
+  hosting site. `git commit --no-verify` skips both hooks.
+- In file names, words run together (`AcmeCorp.md`) are not split, and an ID with no letter in
+  it is not looked for.
+- Only the prompt is frozen at run time. A changed inputs list or grading spec is not caught.
+- Output written before a call failed is not known and is not counted. The in-run stop is
+  checked before each call, so the call that crosses the cap is not cut short.
+- A call the API rejected outright is still counted at its input estimate. The record says so.
+- The grader check compares names. A grades file can still claim to come from a person.
+- No real model call has been made. Step 9 is the first.
+
+**Decisions made where the request was silent.**
+
+1. A `../` path is compared with every tail of the data directory's path, so `../<its name>`
+   is a finding wherever it is written.
+2. In a commit message, comment lines are checked, and only git's own scissors line cuts it.
+   *Superseded in part three (F9): nothing cuts it.*
+3. The `commit-msg` hook does nothing unless the checkout's privacy module says it can check a
+   message, because the hooks directory is shared with older checkouts.
+4. Stored grades by a compared model stop `fe score` and `fe report` with an error. They are
+   not skipped quietly.
+5. The first real run with an output freezes a prompt. A results file that cannot be read
+   stops planning, with the file named, instead of being passed over. *Superseded in part
+   three (F11): it stops a real run only, and the records that can be read are still used.*
+6. A failed call is estimated at three characters per token, at the input price, in mock runs
+   too.
+7. `run.json` now also records the worst case the run was allowed on (`worst_case_usd`).
+8. The worst-case refusal applies to real runs only. A mock run spends nothing.
+
+# Review fixes, part two: two forecast guards
+
+Two smaller gaps from the same review, added to the same pull request on 2026-12-18. Every
+rubric line was graded that day against the test or command named beside it.
+
+## Plan
+
+- [x] F6 A task that is scored as a forecast must say what it resolves on. `schemas/tasks.py`,
+  `tests/test_validation.py`, `SPEC.md` section 4.1.
+- [x] F7 A forecast is not resolved before its date unless `--force` is given. `forecasts.py`,
+  `cli.py` (`forecast resolve`), `tests/test_forecasts.py`, `SPEC.md` sections 4.5 and 9.
+
+## Rubric, graded
+
+### F6: a forecast task needs a `resolves` block (`tests/test_validation.py`: 26 tests, 20 before)
+
+- [x] 6.1 A task whose method is `brier` or `consensus_skill` and that has no `resolves` block,
+  left out or null, is an issue: `fe validate` exits 1 and names the file, the task and the rule.
+  PASS: `test_a_forecast_task_without_a_resolves_block_is_caught` (both methods, both ways of
+  leaving it out), `test_cli_fails_a_forecast_task_without_a_resolves_block`. With the rule
+  switched off, all five fail; with `consensus_skill` left out of it, its two cases fail.
+- [x] 6.2 Such a task is not loaded, so it cannot be run or estimated. PASS: last assertion of
+  the first test in 6.1. By hand on a copy of `examples/`: `fe cost estimate` planned 2 tasks.
+- [x] 6.3 The same task with its `resolves` block passes. A task with another method passes with
+  a `resolves` block and without one. PASS:
+  `test_a_resolves_block_is_optional_for_the_other_methods`,
+  `test_examples_validate_cleanly_and_can_all_run`.
+- [x] 6.4 The examples still validate, and `SPEC.md` 4.1 states the rule. PASS: the second test
+  in 6.3; read.
+
+### F7: no early resolution without `--force` (`tests/test_forecasts.py`: 41 tests, 39 before)
+
+- [x] 7.1 Before its resolution date, `fe forecast resolve` exits 1, names the date and
+  `--force`, and leaves the record byte for byte as it was. PASS:
+  `test_a_forecast_is_not_resolved_before_its_date_unless_forced`. With the check switched off,
+  three tests fail.
+- [x] 7.2 On its resolution date and after it, a forecast resolves without `--force`. PASS: same
+  test (due today, and 30 days overdue). With the check made to refuse on the date itself, two
+  tests fail.
+- [x] 7.3 With `--force` an early outcome is recorded, and the command says it was early. PASS:
+  same test, and `test_three_forecasts_are_added_resolved_and_scored`, where the forced outcome
+  is scored with the other two. With `--force` ignored, three tests fail.
+- [x] 7.4 `--force` changes nothing else: an unknown ID, a second resolution, a bad outcome and a
+  damaged record are refused as before. PASS: same test, and
+  `test_a_damaged_record_is_reported_not_rewritten`.
+- [x] 7.5 The date is the same "today" that `fe forecast list --due` uses. PASS: last part of
+  the 7.1 test, which moves that date on by a day. With the system clock read directly instead,
+  it fails. A caller that passes its own moment is judged by that moment:
+  `test_an_early_resolution_is_judged_by_the_moment_it_is_given`.
+- [x] 7.6 `SPEC.md` 4.5 and the command summary describe it. PASS: read.
+
+### Across both
+
+- [x] Y.1 `ruff check`, `ruff format --check` and `pytest` pass with no data directory and no
+  key, and no test is skipped. PASS: 292 passed, 0 skipped, exit 0.
+- [x] Y.2 `fe privacy-check` and `fe validate` pass with the real data directory. PASS: 64 files,
+  no findings; no issues.
+- [x] Y.3 CI passes on the pull request. PASS: both checks passed on the commit that added
+  the two guards.
+
+## Review
+
+**Checked by hand, on a copy of `examples/`.** With the `resolves` block taken out of the
+forecast example, `fe validate` exited 1 and named the task. A forecast added for a later date
+was refused today with the record unchanged, recorded with `--force`, and refused a second time.
+
+**Decisions made where the request was silent.**
+
+1. A forecast task is one whose method is `brier` or `consensus_skill`. Both are scored from
+   the forecast record, which takes its question, date and source from the `resolves` block.
+2. The rule sits in the task schema, next to the answer-key rule, so every reader of a task file
+   applies it. A task that breaks it is reported and left out, like any other schema error.
+3. "Before its date" means today is earlier than the resolution date. On the date itself the
+   outcome is accepted.
+4. An outcome recorded with `--force` is scored like any other. Nothing in the record marks it
+   as forced; its `resolved_at` is earlier than its `resolution_date`, which shows it.
+
+**Not covered.** `fe forecast list` and the report do not flag an outcome that was recorded
+early. Timestamps in the record are in UTC and "today" is the local date, so near midnight the
+two can name different days.
+
+# Review fixes, part three: what an independent review found
+
+An independent reviewer read the first nine commits of this branch and tried to break them.
+The two forecast guards of part two came after and were not part of that review.
+It found nothing that blocks a merge, five things worth fixing, seven smaller ones, and seven
+behaviours that no test held in place. Each one was first reproduced with a failing test, then
+fixed or written down as a limit. One more fault turned up on the way (F12).
+
+## Plan
+
+- [x] F8. Find a private term inside an identifier or a slug, in file contents and commit
+  messages as in file names.
+- [x] F9. Read every line of a commit message file, and say so when a finding is on a line
+  git may have written.
+- [x] F10. Do not let a possessive hide a term in a file name.
+- [x] F11. Keep planning when an earlier results file is damaged, and refuse a real run until
+  it is fixed. Read a run's records from the directory its summary is in.
+- [x] F12. Split results files at line feeds only.
+- [x] F13. Name the stored grades file that cannot be scored.
+- [x] F14. Pin the behaviours the tests did not hold.
+- [x] F15. Write down the limits that stay.
+
+## Rubric, graded
+
+Each line says what must be true, then how it was shown.
+
+**F8. A term is found by its words**
+
+- [x] 8.1 A denylisted term inside an identifier, a path or a slug in a file's text fails the
+  check, on the right line. PASS: `test_denylisted_term_inside_an_identifier_or_a_slug_fails`
+  (6 cases).
+- [x] 8.2 A private ID inside an identifier, or spelled with other separators, fails. PASS:
+  `test_private_id_inside_an_identifier_or_a_slug_fails` (6 cases).
+- [x] 8.3 Part of a longer word is still not a match, IDs keep their case, and an ID with no
+  letter in it is only looked for as written. PASS: `test_denylist_matches_whole_words_only`,
+  `test_private_ids_match_exact_tokens_only`,
+  `test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter`.
+- [x] 8.4 The same holds in a commit message. PASS:
+  `test_a_message_that_names_a_private_file_fails`.
+- [x] 8.5 A term with punctuation inside it is found by its words, and a term with no letter or
+  digit is still found as written. PASS: `test_a_term_with_punctuation_is_found_by_its_words`.
+- [x] 8.6 A finding is one line of output and shows the text as it was written. PASS:
+  `test_a_finding_is_reported_on_one_line_as_the_text_wrote_it`.
+- [x] 8.7 Nothing that matched before stopped matching. PASS: the earlier patterns are kept and
+  the new ones added beside them; every earlier privacy test passes unchanged, apart from two
+  inputs (`Quuxley_2`, `ZQ7_old`) that moved from "no match" to "match" on purpose.
+- [x] 8.8 This repository and its commit messages still pass with the real private terms. PASS:
+  `fe privacy-check`, 64 files, no findings; each of the 30 messages on this branch and on main
+  checked with `--message`, none flagged.
+
+**F9. The whole message file**
+
+- [x] 9.1 Text below a scissors line is checked, whatever mark starts the line and whoever
+  wrote it. PASS: `test_every_line_of_the_message_file_is_checked` (5 marks).
+- [x] 9.2 Comment lines are checked. PASS: the same test.
+- [x] 9.3 When a finding is on a comment line or below a scissors line, the output says that
+  git may drop such lines and how to commit without them. It says nothing of the kind for a
+  finding in the author's own words. PASS: `test_cli_says_when_a_finding_is_on_a_line_git_wrote`.
+
+**F10. Possessives**
+
+- [x] 10.1 A term followed by an apostrophe in a file name is found, in the whole-repo check
+  and in the staged check. PASS: `test_a_possessive_in_a_file_name_does_not_hide_the_term`
+  (5 cases, straight and curly apostrophes, a term and an ID).
+- [x] 10.2 A term listed with an apostrophe is found with it, without it, or with it written
+  as a hyphen. A term listed without one is found in a name that has one. PASS:
+  `test_file_names_drop_apostrophes_and_ignore_ids_without_a_letter`.
+
+**F11. Damaged results**
+
+- [x] 11.1 A record cut off mid-write, even inside a character, is reported with its file and
+  line and with what to do about it. The records before it still freeze their prompts. PASS:
+  `test_a_record_cut_off_mid_write_is_reported_and_the_rest_still_count`.
+- [x] 11.2 Any other line that is not a record is reported by line, and several by their count.
+  A task whose records can still be read is still held to its prompt. PASS:
+  `test_damaged_records_are_reported_by_line_and_the_others_are_used`.
+- [x] 11.3 A damaged `run.json`, and records left without one, are reported, and their records
+  are not used. A directory with neither file is not a run. PASS:
+  `test_a_damaged_run_summary_is_reported_and_its_records_are_not_trusted`,
+  `test_records_left_without_their_run_summary_are_reported`.
+- [x] 11.4 A real run is refused while anything is listed, before any model call, and writes
+  nothing. A dry run, a mock run and an offline estimate go ahead and print the warning. With
+  the cut-off line deleted, the real run goes ahead. PASS:
+  `test_cli_refuses_a_real_run_while_earlier_results_cannot_be_read`.
+- [x] 11.5 A renamed run directory still freezes its prompts, and is named as it is on disk.
+  PASS: `test_a_renamed_run_directory_still_freezes_its_prompts`.
+- [x] 11.6 Reading the damaged run itself, for grading or scoring, still fails, with an error
+  that says why. PASS: the last lines of 11.1's test.
+
+**F12. Line feeds only**
+
+- [x] 12.1 A model output holding U+2028, U+2029 and U+0085 is written and read back whole, and
+  its run still freezes prompts. PASS: `test_an_output_with_unusual_line_breaks_is_read_back_whole`.
+  Before the fix the run could not be read at all.
+- [x] 12.2 A forecast question holding them is read back whole, and resolving another forecast
+  leaves its line as it was, byte for byte. PASS:
+  `test_a_question_with_unusual_line_breaks_is_kept_whole`.
+
+**F13. The grades file is named**
+
+- [x] 13.1 Stored grades that break a rule stop `fe score` with an error that gives the file,
+  for a grader that is a compared model and for any other fault. PASS:
+  `test_stored_grades_by_a_compared_model_are_not_scored`,
+  `test_cli_score_names_the_stored_grades_it_cannot_score`.
+
+**F14. Behaviours now pinned**
+
+- [x] 14.1 In a checkout without the harness neither hook runs the check. PASS:
+  `test_hooks_do_nothing_in_a_checkout_without_the_harness`: a stand-in `uv` that would fail
+  the commit is never called.
+- [x] 14.2 A missing `uv` blocks the commit, in both hooks. PASS:
+  `test_hooks_block_the_commit_when_uv_is_missing`.
+- [x] 14.3 A worst case that only reaches the cap may start; a hair over is refused. PASS:
+  `test_cli_real_run_whose_worst_case_is_exactly_the_cap_goes_ahead`.
+- [x] 14.4 A real run is priced from the API's count of its requests, not from their length.
+  PASS: `test_cli_real_run_is_held_to_the_token_count_the_api_gives`.
+- [x] 14.5 The note about failed calls is printed when a call failed and not otherwise. PASS:
+  `test_cli_run_with_a_failed_call_exits_one`, `test_cli_real_run_under_the_cap_goes_ahead`.
+
+**Across the change**
+
+- [x] Z.1 Each new behaviour fails a test when it is broken. PASS: 44 changes made to the
+  source one at a time, every one caught, every file restored.
+- [x] Z.2 `ruff check` and `ruff format --check` are clean, and 325 tests pass offline with none
+  skipped.
+- [x] Z.3 It works with real git, the real hook scripts and the real command, not only in unit
+  tests. PASS: in a throwaway clone with invented terms, ten commits were tried and each was
+  blocked or let through as expected: a slug in a message, a term inside an identifier, a
+  message file with a hand-written scissors line, an editor commit on a branch named after a
+  term, a possessive in a staged file name, a term inside a path in a staged file, and four
+  clean ones.
+- [x] Z.4 With the real data: `fe privacy-check` passes, `fe validate` reports no issues, and
+  an offline estimate prints no warning about unreadable results.
+
+## Review
+
+**Decisions made where the review left a choice.**
+
+1. Text is now matched the way file names already were, by one rule: a term's words in order,
+   whatever joins them. The price is that punctuation at either end of a term is not looked
+   for, so a term such as `C++` also matches the word `c`.
+2. The message check reads everything and fails closed. The price is that a commit made in the
+   editor is blocked when git's own comment lines hold a private term, for example on a branch
+   named after one. The output says to redo it with `-m`.
+3. Unreadable results stop a real run and nothing else. There is no flag to override that:
+   the fix is to repair the file.
+4. Records of a run whose summary cannot be read are not used, because nothing else says
+   whether that run was a mock.
+5. Stored grades at fault still stop scoring, as decided in part one. They are not left out
+   with a note: a report missing a grading would look complete.
+6. The line-break fault was fixed where files are read, not by escaping on write, so a file
+   written before the fix reads correctly too.
+
+**Which git commands run the hooks**, probed with git 2.50: `git commit`, with or without
+`--amend`, runs both. A merge commit runs `commit-msg` only. `git cherry-pick`, `git revert`,
+`git rebase`, `git am`, a fast-forward merge and `git commit --no-verify` run neither.
+
+**Not covered.**
+
+- Commits made by the commands that run no hook. A `pre-push` hook that re-reads the commits
+  about to be pushed would cover them. It is not built.
+- Where `FUZZY_EVAL_DATA` is not set in the environment git runs in, as in some editors and git
+  apps, the hooks check paths only and print a note. A hook that was installed with a data
+  directory could refuse instead. It is not built.
+- A term that is mostly punctuation matches too much (decision 1). A term of several words is
+  also matched across a directory boundary or the end of a sentence. Words run together
+  (`AcmeCorp`) are still not split.
+- A pull request's title and description are still read by hand.
+- The figure for a failed call is rough, and a report's spend includes it without a mark.
+- The worst case is a ceiling only with tools off.
+- A damaged `run.json` still stops `fe score`, `fe report` and `fe grade build`, with the file
+  named.
+- File names in decomposed Unicode were not tried on Linux.
+- No real model call has been made yet.

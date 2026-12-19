@@ -16,7 +16,7 @@ from fuzzy_eval import cli
 from fuzzy_eval.cli import app
 from fuzzy_eval.config import EXAMPLES_DIR, load_defaults, load_models
 from fuzzy_eval.io.data_repo import DataRepo
-from fuzzy_eval.io.results import read_run, run_dir
+from fuzzy_eval.io.results import ResultsError, read_run, run_dir
 from fuzzy_eval.runner.client import API_BASE_URL, AnthropicClient, ClientError, ModelResponse
 from fuzzy_eval.runner.context import canonical_json, request_sha256, sha256_text
 from fuzzy_eval.runner.cost import approximate_tokens, call_cost, estimate
@@ -37,7 +37,7 @@ SPEC_FIELDS = {
     "capability", "arm", "model_id_requested", "model_id_returned", "params", "tools",
     "system_prompt_id", "prompt_sha256", "inputs_sha256", "sample_index",
     "messages_sent_sha256", "response_text", "tool_calls", "stop_reason", "usage",
-    "cost_usd", "latency_s", "error",
+    "usage_estimated", "cost_usd", "latency_s", "error",
 }  # fmt: skip
 
 
@@ -202,6 +202,7 @@ def test_example_suite_runs_on_two_mock_models_with_every_spec_field(data):
             [],
         )
         assert record["cost_usd"] > 0 and record["latency_s"] >= 0
+        assert record["usage_estimated"] is False  # the usage is the client's own report
 
         # The request is stored alongside, and it is exactly what the hash covers.
         stored = json.loads(
@@ -235,7 +236,17 @@ def test_a_failed_call_writes_a_record_with_the_error_and_the_run_goes_on(data):
     assert len(failed) == 1 and failed[0] is records[1]
     assert failed[0].error == "MockError: simulated failure"
     assert failed[0].response_text is None and failed[0].model_id_returned is None
-    assert failed[0].cost_usd == 0 and summary.totals.errors == 1
+    assert summary.totals.errors == 1
+
+    # The failed request reported no usage. It is counted at its estimated input tokens,
+    # at the model's input price, and the record says the figure is an estimate.
+    tokens = approximate_tokens(seen[1])
+    assert tokens > 100 and failed[0].usage == Usage(input=tokens)
+    assert failed[0].model_id_requested == OPUS.id
+    assert failed[0].cost_usd == pytest.approx(tokens * 4 / 1e6)
+    assert [record.usage_estimated for record in records] == [False, True] + [False] * 12
+    assert summary.totals.cost_usd == pytest.approx(sum(r.cost_usd for r in records))
+    assert summary.totals.usage.input == sum(r.usage.input for r in records)
 
 
 def test_run_stops_at_the_cost_cap_and_lists_what_was_not_sent(data):
@@ -300,8 +311,26 @@ def test_partial_usage_from_a_failed_resume_is_still_recorded_and_priced(data):
         plan(data, models=[OPUS], n=1), FailsAfterSpending(), data, DEFAULTS, REGISTRY
     )
     record = read_run(data.results_dir, summary.run_id)[1][0]
-    assert record.error and record.usage.output == 500
-    assert record.cost_usd == pytest.approx((1000 * 4 + 500 * 20) / 1e6)
+    # What the API did report is kept, and the request that failed is added at its estimate.
+    tokens = approximate_tokens(plan(data, models=[OPUS], n=1).calls[0].request.payload)
+    assert record.error and record.usage_estimated
+    assert record.usage == Usage(input=1000 + tokens, output=500)
+    assert record.cost_usd == pytest.approx((1000 * 4 + 500 * 20 + tokens * 4) / 1e6)
+
+
+def test_failed_calls_count_toward_the_cost_cap(data):
+    made = plan(data, models=[OPUS], n=1)
+    one_failure = approximate_tokens(made.calls[0].request.payload) * 4 / 1e6
+    capped = DEFAULTS.model_copy(update={"max_run_usd": one_failure / 2})
+    client = MockClient(fail_when=lambda request: True)
+    summary = execute(
+        plan(data, models=[OPUS], n=1, defaults=capped), client, data, capped, REGISTRY
+    )
+    # Uncounted, three failures in a row would have ended the run as "aborted" instead.
+    assert summary.status == "stopped_at_cap" and len(client.requests) == 1
+    assert (summary.totals.calls_made, summary.totals.errors) == (1, 1)
+    assert summary.totals.cost_usd == pytest.approx(one_failure)
+    assert len(summary.not_run) == len(made.calls) - 1
 
 
 def test_private_task_outputs_are_refused_anywhere_but_the_data_repo_results(data, tmp_path):
@@ -330,6 +359,243 @@ def test_a_task_whose_input_changed_is_left_out_of_the_plan(data):
     assert [task.id for task in made.tasks] == ["EX3"]
     assert {item.task_id for item in made.skipped} == {"EX1", "EX2"}
     assert all("hash mismatch" in item.reasons[0] for item in made.skipped)
+
+
+def edit_task(data: DataRepo, task_id: str, **fields) -> None:
+    def change(tasks: list) -> None:
+        for task in tasks:
+            if task["id"] == task_id:
+                task.update(fields)
+
+    rewrite_yaml(data.tasks_dir / "battery.yaml", change)
+
+
+def test_a_prompt_changed_after_a_real_run_needs_a_new_version(data):
+    original = {task.id: task.prompt for task in load_data(data).tasks}
+    edit_task(data, "EX1", prompt=original["EX1"] + "Use plain words.\n")
+    assert not plan(data, n=1).skipped  # nothing has run yet, so nothing is frozen
+    edit_task(data, "EX1", prompt=original["EX1"])
+
+    first = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)  # a later run
+    assert not plan(data, n=1).skipped
+
+    edit_task(data, "EX2", prompt=original["EX2"] + "Be brief.\n")
+    made = plan(data, n=1)
+    assert [task.id for task in made.tasks] == ["EX1", "EX3"]
+    assert {call.task.id for call in made.calls} == {"EX1", "EX3"}
+    (skipped,) = made.skipped
+    assert (skipped.task_id, skipped.task_version) == ("EX2", 1)
+    assert skipped.reasons == [
+        f"its prompt has changed since run {first.run_id}, which ran this version; "
+        "give the changed task a new version (version: 2) or put the prompt back"
+    ]
+
+    # With a new version the changed task is a new task, and runs.
+    edit_task(data, "EX2", version=2)
+    assert [task.key for task in plan(data, n=1).tasks] == [("EX1", 1), ("EX2", 2), ("EX3", 1)]
+    # So does the old version with its prompt put back.
+    edit_task(data, "EX2", version=1, prompt=original["EX2"])
+    assert not plan(data, n=1).skipped
+
+
+def test_mock_runs_and_failed_calls_do_not_freeze_a_prompt(data):
+    execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY, mock=True)
+    failing = MockClient(fail_when=lambda request: True)
+    failed = execute(plan(data, n=1), failing, data, DEFAULTS, REGISTRY)
+    assert failed.totals.errors == failed.totals.calls_made == 3
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    made = plan(data, n=1)
+    assert not made.skipped and len(made.tasks) == 3
+
+
+def test_a_run_that_stopped_before_its_first_call_freezes_nothing(data):
+    summary = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    (run_dir(data.results_dir, summary.run_id) / "records.jsonl").unlink()
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    assert not plan(data, n=1).skipped
+
+
+def real_run(data: DataRepo, client: MockClient | None = None):
+    """A run that counts as real, so its outputs freeze prompts. Nothing leaves the machine."""
+    return execute(plan(data, n=1), client or MockClient(), data, DEFAULTS, REGISTRY)
+
+
+def test_a_record_cut_off_mid_write_is_reported_and_the_rest_still_count(data):
+    """A run stopped while writing leaves half a line. It must not lock out every later plan."""
+    first = real_run(data)
+    records = run_dir(data.results_dir, first.run_id) / "records.jsonl"
+    whole = records.read_text(encoding="utf-8")
+    lines = whole.splitlines()
+    # Half a line, ending inside a two-byte character.
+    half = lines[0][: len(lines[0]) // 2].encode() + "\u00e9".encode()[:1]
+    records.write_bytes(whole.encode() + half)
+
+    made = plan(data, n=1)
+    (problem,) = made.unreadable_results
+    cut_off = len(lines) + 1
+    assert problem.startswith(f"{records}: line {cut_off} cannot be read as a record")
+    assert f"ends partway through line {cut_off}" in problem and "delete that line" in problem
+    assert not made.skipped and len(made.tasks) == 3
+
+    # The lines that can be read still freeze their prompts.
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX2"]
+    # Reading that one run for grading is still refused, and says why.
+    with pytest.raises(ResultsError, match="records.jsonl is not valid UTF-8"):
+        read_run(data.results_dir, first.run_id)
+
+
+def test_damaged_records_are_reported_by_line_and_the_others_are_used(data):
+    records = run_dir(data.results_dir, real_run(data).run_id) / "records.jsonl"
+    lines = records.read_text(encoding="utf-8").splitlines()
+    ex2 = [index for index, line in enumerate(lines) if json.loads(line)["task_id"] == "EX2"]
+    lines[ex2[0]] = "{not a record"
+    records.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == f"{records}: line {ex2[0] + 1} cannot be read as a record"
+
+    lines[ex2[1]] = lines[ex2[1]].replace('"task_version":1', '"task_version":"one"')
+    records.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == (
+        f"{records}: 2 lines cannot be read as records, the first at line {ex2[0] + 1}"
+    )
+    # Both of EX2's records are gone, so nothing shows that its prompt is frozen...
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    made = plan(data, n=1)
+    assert not made.skipped and len(made.unreadable_results) == 1
+    # ...while a task whose records can be read is still held to its prompt.
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX1"]
+
+
+def test_a_damaged_run_summary_is_reported_and_its_records_are_not_trusted(data):
+    path = run_dir(data.results_dir, real_run(data).run_id) / "run.json"
+    path.write_text(path.read_text(encoding="utf-8")[:60], encoding="utf-8")
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem == (
+        f"{path}: cannot be read as a run summary, so its records were not used: "
+        "it is not known whether that run was a mock"
+    )
+
+
+def test_records_left_without_their_run_summary_are_reported(data):
+    directory = run_dir(data.results_dir, real_run(data).run_id)
+    (directory / "run.json").unlink()
+    (problem,) = plan(data, n=1).unreadable_results
+    assert problem.startswith(f"{directory}: has records but no run.json")
+
+    # A directory with neither file is not a run, and one that is not a directory is ignored.
+    (directory / "records.jsonl").unlink()
+    (data.results_dir / "runs" / "notes.txt").write_text("not a run\n")
+    assert plan(data, n=1).unreadable_results == []
+
+
+def test_a_renamed_run_directory_still_freezes_its_prompts(data):
+    first = real_run(data)
+    run_dir(data.results_dir, first.run_id).rename(run_dir(data.results_dir, "kept-for-later"))
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    made = plan(data, n=1)
+    assert made.unreadable_results == []
+    (skipped,) = made.skipped
+    assert skipped.task_id == "EX2"
+    assert "its prompt has changed since run kept-for-later" in skipped.reasons[0]
+
+
+def test_an_output_with_unusual_line_breaks_is_read_back_whole(data):
+    """U+2028, U+2029 and U+0085 sit unescaped in a JSON string. Only a line feed ends a record."""
+    text = "First part.\u2028Second part.\u2029Third part.\x85Fourth part.\nLast line."
+
+    class Odd(MockClient):
+        def send(self, request: dict) -> ModelResponse:
+            response = super().send(request)
+            return ModelResponse(response.model, text, response.stop_reason, response.usage, [])
+
+    summary = real_run(data, Odd())
+    _, records = read_run(data.results_dir, summary.run_id)
+    assert len(records) == 6 and {record.response_text for record in records} == {text}
+    assert plan(data, n=1).unreadable_results == []
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    assert [item.task_id for item in plan(data, n=1).skipped] == ["EX2"]
+
+
+def test_cli_refuses_a_real_run_while_earlier_results_cannot_be_read(monkeypatch, data):
+    sent = []
+
+    class Recording(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def send(self, request: dict) -> ModelResponse:
+            sent.append(request)
+            return super().send(request)
+
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    first = real_run(data)
+    records = run_dir(data.results_dir, first.run_id) / "records.jsonl"
+    with records.open("a", encoding="utf-8") as file:
+        file.write('{"run_id": "cut off he')
+    monkeypatch.setattr(cli, "AnthropicClient", Recording)
+    warning = "Some earlier results could not be read"
+    problem = f"{records}: line 7 cannot be read as a record"
+
+    real = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
+    assert real.exit_code == 1
+    flat = " ".join(real.output.split())
+    assert warning in flat and problem in flat
+    assert "so it cannot be told which prompts are frozen. No model call was made." in flat
+    assert sent == []
+    assert [path.name for path in (data.results_dir / "runs").iterdir()] == [first.run_id]
+
+    # Nothing is spent by these, so they go ahead and say what could not be read.
+    dry = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert warning in " ".join(dry.stderr.split()) and len(json.loads(dry.stdout)) == 3
+    priced = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku", "--offline"])
+    assert priced.exit_code == 0, priced.output
+    assert warning in " ".join(priced.output.split()) and problem in " ".join(priced.output.split())
+    mocked = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1", "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+    flat = " ".join(mocked.output.split())
+    assert warning in flat and "completed. 3 of 3 calls made" in flat
+    assert sent == []
+
+    # With the cut-off line deleted, as the message says, a real run goes ahead.
+    whole = records.read_text(encoding="utf-8")
+    records.write_text(whole[: whole.rindex("\n") + 1], encoding="utf-8")
+    again = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
+    assert again.exit_code == 0, again.output
+    assert warning not in again.output and len(sent) == 3
+
+
+def test_cli_names_the_run_that_froze_a_changed_prompt(monkeypatch, data):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    forbid_real_client(monkeypatch)
+    first = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    refusal = f"EX2 v1: its prompt has changed since run {first.run_id}"
+
+    dry = CliRunner().invoke(app, ["run", "--models", "haiku", "--dry-run", "--n", "1"])
+    assert dry.exit_code == 0, dry.output
+    assert refusal in " ".join(dry.stderr.split())
+    assert [entry["task"].split()[0] for entry in json.loads(dry.stdout)] == ["EX1", "EX3"]
+
+    priced = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku", "--offline"])
+    assert priced.exit_code == 0, priced.output
+    flat = " ".join(priced.output.split())
+    assert refusal in flat and "2 tasks, " in flat
+
+    ran = CliRunner().invoke(app, ["run", "--models", "haiku", "--mock", "--n", "1"])
+    assert ran.exit_code == 0, ran.output
+    flat = " ".join(ran.output.split())
+    assert refusal in flat and "completed. 2 of 2 calls made" in flat
+    (second,) = (
+        path for path in (data.results_dir / "runs").iterdir() if path.name != first.run_id
+    )
+    saved, records = read_run(data.results_dir, second.name)
+    assert [item.task_id for item in saved.skipped] == ["EX2"]
+    assert {record.task_id for record in records} == {"EX1", "EX3"}
 
 
 def test_call_cost_uses_each_models_prices_and_cache_rates():
@@ -450,7 +716,18 @@ def test_cli_mock_run_writes_records_under_the_data_repo(monkeypatch, data):
     (run,) = (data.results_dir / "runs").iterdir()
     saved, records = read_run(data.results_dir, run.name)
     assert len(records) == 18 and saved.config.mock and saved.config.n == 3
-    assert saved.config.estimated_usd == pytest.approx(saved.config.estimated_usd)
+    # The estimate saved with the run is the estimator's figure for the plan that ran, and it
+    # is more than the expected output of those 18 calls alone.
+    priced = estimate(plan(data, n=3).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False)
+    output_alone = 9 * sum(
+        call_cost(model, Usage(output=DEFAULTS.expected_output_tokens), REGISTRY)
+        for model in (HAIKU, OPUS)
+    )
+    assert saved.config.estimated_usd == pytest.approx(priced.cost_usd)
+    assert saved.config.estimated_usd > output_alone > 0
+    # So is the worst case, which is what a real run is checked against.
+    assert saved.config.worst_case_usd == pytest.approx(priced.worst_case_usd)
+    assert saved.config.worst_case_usd > saved.config.estimated_usd
 
 
 def test_cli_run_needs_a_data_directory_for_results(monkeypatch):
@@ -483,8 +760,127 @@ def test_cli_refuses_a_real_run_whose_estimate_is_over_the_cap(monkeypatch, data
     )
     result = CliRunner().invoke(app, ["run", "--models", "opus", "--n", "3"])
     assert result.exit_code == 1
-    assert "over max_run_usd ($1.00). Nothing was sent." in result.output.replace("\n", " ")
+    assert "over max_run_usd ($1.00). No model call was made." in result.output.replace("\n", " ")
     assert not data.results_dir.exists()
+
+
+def between_expected_and_worst(data: DataRepo, arguments: list[str]):
+    """Defaults whose cap the plan's expected cost is under and its worst case is over."""
+    models = [
+        REGISTRY.resolve(name) for name in arguments[arguments.index("--models") + 1].split(",")
+    ]
+    n = int(arguments[arguments.index("--n") + 1])
+    priced = estimate(
+        plan(data, models=models, n=n).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False
+    )
+    cap = (priced.cost_usd + priced.worst_case_usd) / 2
+    assert priced.cost_usd < cap < priced.worst_case_usd
+    return DEFAULTS.model_copy(update={"max_run_usd": cap}), priced
+
+
+def test_cli_refuses_a_real_run_whose_worst_case_is_over_the_cap(monkeypatch, data):
+    """Expected cost under the cap is not enough: the worst case has to fit as well."""
+    sent = []
+
+    class Recording(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def send(self, request: dict) -> ModelResponse:
+            sent.append(request)
+            return super().send(request)
+
+    arguments = ["run", "--models", "opus", "--n", "3"]
+    capped, priced = between_expected_and_worst(data, arguments)
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", Recording)
+    monkeypatch.setattr(cli, "load_defaults", lambda: capped)
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert (
+        f"the worst case of ${priced.worst_case_usd:,.2f} is over max_run_usd "
+        f"(${capped.max_run_usd:,.2f}). No model call was made."
+    ) in flat
+    assert f"Expected ${priced.cost_usd:,.2f}" in flat
+    assert sent == [] and not data.results_dir.exists()
+
+    # The same plan as a mock run spends nothing, so it is not held to the worst case.
+    mocked = CliRunner().invoke(app, [*arguments, "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+    assert "No model call was made" not in mocked.output and "9 of 9 calls made" in mocked.output
+
+
+def test_cli_real_run_whose_worst_case_is_exactly_the_cap_goes_ahead(monkeypatch, data):
+    """The refusal is for a worst case over the cap. One that only reaches it may start."""
+    arguments = ["run", "--models", "opus", "--n", "3"]
+    calls = plan(data, models=[OPUS], n=3).calls
+    worst = estimate(calls, approximate_tokens, DEFAULTS, REGISTRY, exact=True).worst_case_usd
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", lambda *args, **kwargs: MockClient())
+
+    monkeypatch.setattr(
+        cli, "load_defaults", lambda: DEFAULTS.model_copy(update={"max_run_usd": worst})
+    )
+    at_the_cap = CliRunner().invoke(app, arguments)
+    assert at_the_cap.exit_code == 0, at_the_cap.output
+    assert "No model call was made" not in at_the_cap.output
+    assert "9 of 9 calls made" in at_the_cap.output
+
+    just_under = DEFAULTS.model_copy(update={"max_run_usd": worst * (1 - 1e-9)})
+    monkeypatch.setattr(cli, "load_defaults", lambda: just_under)
+    over = CliRunner().invoke(app, arguments)
+    assert over.exit_code == 1
+    assert "No model call was made" in " ".join(over.output.split())
+
+
+def test_cli_real_run_is_held_to_the_token_count_the_api_gives(monkeypatch, data):
+    """A real run is priced from the API's count of its requests, not from their length."""
+
+    class CountsHigh(MockClient):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+
+        def count_tokens(self, request: dict) -> int:
+            return 2_000_000
+
+        def send(self, request: dict) -> ModelResponse:
+            raise AssertionError("nothing may be sent when the worst case is over the cap")
+
+    arguments = ["run", "--models", "haiku", "--n", "1"]
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    monkeypatch.setattr(cli, "AnthropicClient", CountsHigh)
+    monkeypatch.setattr(
+        cli, "load_defaults", lambda: DEFAULTS.model_copy(update={"max_run_usd": 1})
+    )
+    by_length = estimate(
+        plan(data, models=[HAIKU], n=1).calls, approximate_tokens, DEFAULTS, REGISTRY, exact=False
+    )
+    assert by_length.worst_case_usd < 1  # by its length alone, this plan would fit the cap
+
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code == 1
+    flat = " ".join(result.output.split())
+    assert "is over max_run_usd ($1.00). No model call was made." in flat
+    assert not data.results_dir.exists()
+    # A mock run sends nothing to count, so it is priced by length and goes ahead.
+    mocked = CliRunner().invoke(app, [*arguments, "--mock"])
+    assert mocked.exit_code == 0, mocked.output
+
+
+def test_cli_cost_estimate_says_when_a_run_would_be_refused(monkeypatch, data):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    forbid_real_client(monkeypatch)
+    arguments = ["cost", "estimate", "--models", "opus", "--n", "3", "--offline"]
+    fits = CliRunner().invoke(app, arguments)
+    assert fits.exit_code == 0 and "would refuse" not in fits.output
+
+    capped, _ = between_expected_and_worst(data, arguments)
+    monkeypatch.setattr(cli, "load_defaults", lambda: capped)
+    over = CliRunner().invoke(app, arguments)
+    assert over.exit_code == 0, over.output
+    flat = " ".join(over.output.split())
+    assert "The worst case is over the cap, so `fe run` would refuse this plan" in flat
 
 
 def test_cli_real_run_under_the_cap_goes_ahead(monkeypatch, data):
@@ -493,6 +889,7 @@ def test_cli_real_run_under_the_cap_goes_ahead(monkeypatch, data):
     result = CliRunner().invoke(app, ["run", "--models", "haiku", "--n", "1"])
     assert result.exit_code == 0, result.output
     assert "[3/3] EX3 v1 claude-haiku-5-5 sample 0: end_turn" in result.output
+    assert "A failed call reports no usage" not in result.output
     (run,) = (data.results_dir / "runs").iterdir()
     assert read_run(data.results_dir, run.name)[0].config.mock is False
 
@@ -754,3 +1151,7 @@ def test_cli_run_with_a_failed_call_exits_one(monkeypatch, data):
     assert result.exit_code == 1
     assert "completed. 3 of 3 calls made, 1 failed" in result.output
     assert "sample 0: error: MockError: simulated failure" in result.output
+    # The total then holds an estimate, and the output says so.
+    flat = " ".join(result.output.split())
+    assert "A failed call reports no usage, so each one is counted at the estimated input" in flat
+    assert "(usage_estimated in the records)" in flat

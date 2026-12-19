@@ -11,6 +11,7 @@ from pathlib import Path
 from fuzzy_eval import forecasts as forecast_record
 from fuzzy_eval.config import ConfigError, load_yaml
 from fuzzy_eval.grading.ingest import Judged, grades_path, judge
+from fuzzy_eval.grading.pairs import GradingError
 from fuzzy_eval.io.results import list_runs, read_json, write_json
 from fuzzy_eval.runner.run import harness_git_sha
 from fuzzy_eval.schemas.base import Record
@@ -53,7 +54,13 @@ def collect_graded(results_dir: Path, run_ids: Collection[str]) -> list[Graded]:
         stored = grades_path(results_dir, key.grading_id)
         if key.run_id not in run_ids or not stored.is_file():
             continue
-        for judged in judge(read_json(stored, Grades), key):
+        try:
+            judgments = judge(read_json(stored, Grades), key)
+        except GradingError as exc:
+            # Named, because there may be many grades files and only this one is at fault.
+            # It is not left out instead: a report missing a grading would look complete.
+            raise GradingError(f"the stored grades at {stored} cannot be scored: {exc}") from exc
+        for judged in judgments:
             item = judged.item
             identity = (
                 key.run_id,

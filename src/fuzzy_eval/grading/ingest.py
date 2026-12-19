@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from fuzzy_eval.grading.pairs import GradingError
+from fuzzy_eval.grading.pairs import GradingError, check_grader
 from fuzzy_eval.io.results import SAFE_ID, read_json, write_json
 from fuzzy_eval.schemas.grades import Choice, GradeItem, Grades, GradingKey, KeyItem
 
@@ -50,6 +50,7 @@ def judge(grades: Grades, key: GradingKey) -> list[Judged]:
     """Check a grades file against its key and say which model each choice was for."""
     if grades.grading_id != key.grading_id:
         raise GradingError("the grades and the key are for different gradings")
+    check_grader(grades.grader, key.baseline, key.candidate)
     by_pair = {item.pair_id: item for item in key.items}
     seen: set[str] = set()
     judged = []

@@ -9,16 +9,16 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fuzzy_eval.config import REPO_ROOT, ConfigError, Defaults, ModelRegistry, ModelSpec
-from fuzzy_eval.io.data_repo import DataRepo, inside_harness
-from fuzzy_eval.io.results import run_dir, write_json
+from fuzzy_eval.io.data_repo import DataPathError, DataRepo, inside_harness
+from fuzzy_eval.io.results import frozen_prompts, run_dir, write_json
 from fuzzy_eval.runner import context
 from fuzzy_eval.runner.client import Client, ClientError
-from fuzzy_eval.runner.cost import call_cost
+from fuzzy_eval.runner.cost import approximate_tokens, call_cost
 from fuzzy_eval.schemas.runs import (
     Arm,
     CallRef,
@@ -129,6 +129,9 @@ class Plan:
     skipped: list[SkippedTask]
     #: In sending order: task, then model, then arm, then sample.
     calls: list[PlannedCall]
+    #: Earlier results that could not be read. A prompt they froze would go unnoticed, so a
+    #: real run must not start while there are any.
+    unreadable_results: list[str] = field(default_factory=list)
 
 
 def plan_run(
@@ -157,9 +160,25 @@ def plan_run(
         raise RunError("--n must be at least 1")
 
     runnable, skipped = select_tasks(loaded, suite)
+    try:
+        frozen, unreadable = frozen_prompts(loaded.repo.results_dir)
+    except DataPathError:
+        frozen, unreadable = {}, []  # the examples inside this repository keep no results
     tasks: list[Task] = []
     drafts: list[_Draft] = []
     for task in runnable:
+        ran_with, ran_in = frozen.get(task.key, (None, None))
+        if ran_with is not None and ran_with != context.sha256_text(task.prompt):
+            # A prompt is frozen once it has run: outputs are only compared within a version.
+            reason = (
+                f"its prompt has changed since run {ran_in}, which ran this version; "
+                f"give the changed task a new version (version: {task.version + 1}) "
+                "or put the prompt back"
+            )
+            skipped.append(
+                SkippedTask(task_id=task.id, task_version=task.version, reasons=[reason])
+            )
+            continue
         try:
             docs = context.documents(loaded, task)
         except context.ContextError as exc:
@@ -213,7 +232,7 @@ def plan_run(
             PlannedCall(draft.task, draft.model, draft.arm, draft.tools, sample, request)
             for sample in range(draft.samples)
         ]
-    return Plan(suite, list(models), list(arms), tools, n, tasks, skipped, calls)
+    return Plan(suite, list(models), list(arms), tools, n, tasks, skipped, calls, unreadable)
 
 
 def harness_git_sha() -> str:
@@ -254,12 +273,14 @@ def execute(
     results_dir: Path | None = None,
     mock: bool = False,
     estimated_usd: float | None = None,
+    worst_case_usd: float | None = None,
     progress: Callable[[int, int, RunRecord], None] | None = None,
 ) -> RunSummary:
     """Make the plan's calls in order, writing one record per call and run.json alongside.
 
-    A failed call still writes a record, with `error` set. The run stops once spend reaches
-    the cap; calls that were never sent are listed in run.json, so there is no silent gap.
+    A failed call still writes a record, with `error` set, and counts toward spend at the
+    estimated input tokens of its request. The run stops once spend reaches the cap; calls
+    that were never sent are listed in run.json, so there is no silent gap.
     """
     results_dir = results_dir or repo.results_dir
     if inside_harness(results_dir):
@@ -296,6 +317,7 @@ def execute(
             effort=defaults.effort,
             max_run_usd=defaults.max_run_usd,
             estimated_usd=estimated_usd,
+            worst_case_usd=worst_case_usd,
             mock=mock,
         ),
         tasks=[task.label for task in plan.tasks],
@@ -366,12 +388,17 @@ def _send(
     started = time.monotonic()
     response = None
     error = None
+    estimated = False
     try:
         response = client.send(call.request.payload)
         usage = response.usage
     except ClientError as exc:
         error = str(exc)
-        usage = exc.usage
+        # The request that failed reports no usage, yet it may be billed: a stream that drops
+        # part-way is. Count its input at the offline estimate, so the cost cap does not run
+        # low. Output written before the failure is not known and is not counted.
+        usage = [*exc.usage, Usage(input=approximate_tokens(call.request.payload))]
+        estimated = True
     latency = time.monotonic() - started
     return RunRecord(
         run_id=run_id,
@@ -395,6 +422,7 @@ def _send(
         tool_calls=response.tool_calls if response else [],
         stop_reason=response.stop_reason if response else None,
         usage=sum(usage, Usage()),
+        usage_estimated=estimated,
         # Each API request is priced on its own, then the amounts are added.
         cost_usd=sum(call_cost(call.model, part, registry) for part in usage),
         latency_s=round(latency, 3),
