@@ -332,6 +332,90 @@ def test_a_task_whose_input_changed_is_left_out_of_the_plan(data):
     assert all("hash mismatch" in item.reasons[0] for item in made.skipped)
 
 
+def edit_task(data: DataRepo, task_id: str, **fields) -> None:
+    def change(tasks: list) -> None:
+        for task in tasks:
+            if task["id"] == task_id:
+                task.update(fields)
+
+    rewrite_yaml(data.tasks_dir / "battery.yaml", change)
+
+
+def test_a_prompt_changed_after_a_real_run_needs_a_new_version(data):
+    original = {task.id: task.prompt for task in load_data(data).tasks}
+    edit_task(data, "EX1", prompt=original["EX1"] + "Use plain words.\n")
+    assert not plan(data, n=1).skipped  # nothing has run yet, so nothing is frozen
+    edit_task(data, "EX1", prompt=original["EX1"])
+
+    first = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)  # a later run
+    assert not plan(data, n=1).skipped
+
+    edit_task(data, "EX2", prompt=original["EX2"] + "Be brief.\n")
+    made = plan(data, n=1)
+    assert [task.id for task in made.tasks] == ["EX1", "EX3"]
+    assert {call.task.id for call in made.calls} == {"EX1", "EX3"}
+    (skipped,) = made.skipped
+    assert (skipped.task_id, skipped.task_version) == ("EX2", 1)
+    assert skipped.reasons == [
+        f"its prompt has changed since run {first.run_id}, which ran this version; "
+        "give the changed task a new version (version: 2) or put the prompt back"
+    ]
+
+    # With a new version the changed task is a new task, and runs.
+    edit_task(data, "EX2", version=2)
+    assert [task.key for task in plan(data, n=1).tasks] == [("EX1", 1), ("EX2", 2), ("EX3", 1)]
+    # So does the old version with its prompt put back.
+    edit_task(data, "EX2", version=1, prompt=original["EX2"])
+    assert not plan(data, n=1).skipped
+
+
+def test_mock_runs_and_failed_calls_do_not_freeze_a_prompt(data):
+    execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY, mock=True)
+    failing = MockClient(fail_when=lambda request: True)
+    failed = execute(plan(data, n=1), failing, data, DEFAULTS, REGISTRY)
+    assert failed.totals.errors == failed.totals.calls_made == 3
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    made = plan(data, n=1)
+    assert not made.skipped and len(made.tasks) == 3
+
+
+def test_a_run_that_stopped_before_its_first_call_freezes_nothing(data):
+    summary = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    (run_dir(data.results_dir, summary.run_id) / "records.jsonl").unlink()
+    edit_task(data, "EX1", prompt="A different question about the harbor route.\n")
+    assert not plan(data, n=1).skipped
+
+
+def test_cli_names_the_run_that_froze_a_changed_prompt(monkeypatch, data):
+    monkeypatch.setenv("FUZZY_EVAL_DATA", str(data.root))
+    forbid_real_client(monkeypatch)
+    first = execute(plan(data, n=1), MockClient(), data, DEFAULTS, REGISTRY)
+    edit_task(data, "EX2", prompt="A different question about the memo.\n")
+    refusal = f"EX2 v1: its prompt has changed since run {first.run_id}"
+
+    dry = CliRunner().invoke(app, ["run", "--models", "haiku", "--dry-run", "--n", "1"])
+    assert dry.exit_code == 0, dry.output
+    assert refusal in " ".join(dry.stderr.split())
+    assert [entry["task"].split()[0] for entry in json.loads(dry.stdout)] == ["EX1", "EX3"]
+
+    priced = CliRunner().invoke(app, ["cost", "estimate", "--models", "haiku", "--offline"])
+    assert priced.exit_code == 0, priced.output
+    flat = " ".join(priced.output.split())
+    assert refusal in flat and "2 tasks, " in flat
+
+    ran = CliRunner().invoke(app, ["run", "--models", "haiku", "--mock", "--n", "1"])
+    assert ran.exit_code == 0, ran.output
+    flat = " ".join(ran.output.split())
+    assert refusal in flat and "completed. 2 of 2 calls made" in flat
+    (second,) = (
+        path for path in (data.results_dir / "runs").iterdir() if path.name != first.run_id
+    )
+    saved, records = read_run(data.results_dir, second.name)
+    assert [item.task_id for item in saved.skipped] == ["EX2"]
+    assert {record.task_id for record in records} == {"EX1", "EX3"}
+
+
 def test_call_cost_uses_each_models_prices_and_cache_rates():
     usage = Usage(input=1_000_000, output=1_000_000, cache_write=1_000_000, cache_read=1_000_000)
     assert call_cost(OPUS, usage, REGISTRY) == pytest.approx(4 + 20 + 5 + 0.20)

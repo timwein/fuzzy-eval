@@ -197,11 +197,9 @@ def test_a_forecast_is_not_taken_from_an_output_that_cannot_back_it(data):
         loaded, *mock_run, "EX3", OPUS.id
     )
 
-    def reword(tasks: list) -> None:
-        tasks[2]["prompt"] = "A reworded question. End with a line 'Probability: 0.NN'.\n"
-
-    rewrite_yaml(data.tasks_dir / "battery.yaml", reword)
-    good = run(data, Scripted(OPUS_SAYS))  # run on the reworded prompt
+    good = run(data, Scripted(OPUS_SAYS))  # an output that does give a probability
+    assert from_run(loaded, *good, "EX3", OPUS.id).probability == 0.9
+    # Once the prompt is edited in place, that output no longer answers the task as written.
     rewrite_yaml(data.tasks_dir / "battery.yaml", lambda tasks: tasks[2].update(prompt="Again.\n"))
     assert "the prompt of EX3 v1 has changed since run" in refused(
         load_data(data), *good, "EX3", OPUS.id

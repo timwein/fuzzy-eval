@@ -135,6 +135,7 @@ tools (on|off), resolved_outcome (null|0|1), resolved_at
 - **Prompt caching** on the input block for long documents; it cuts cost on repeated samples and multiple models.
 - **Tools.** `none`: no tools offered. `search`: the API's web search tool. `search_code`: web search plus code execution. Tool settings come from the run, never from the model's choice.
 - **Samples.** Default 1 sample per task per model for side-by-side; `n` configurable for automated modules (default 3) to measure variance.
+- **Frozen prompts.** The first real run that gets an output from a task version freezes its prompt. When the prompt in the task file no longer matches the one that ran, `fe run` (and `fe cost estimate`, and `--dry-run`) skips the task and names that run; the changed task needs a new version, or its old prompt back. A mock run or a failed call freezes nothing. Only the prompt is compared here: a changed inputs list or grading spec is not caught at run time.
 - **Reliability.** Retries with backoff on rate limits and server errors; a failed call writes a record with `error` set and never a silent gap.
 - **Batch mode.** Optional use of the batch API for large automated suites (cheaper, slower).
 - **Cost.** `fe cost estimate` prices a planned run from token counts of inputs plus expected output; the runner stops when spend passes `max_run_usd`.

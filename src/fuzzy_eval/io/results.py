@@ -73,6 +73,24 @@ def list_runs(results_dir: Path) -> list[RunSummary]:
     return sorted(summaries, key=lambda summary: summary.created_at)
 
 
+def frozen_prompts(results_dir: Path) -> dict[tuple[str, int], tuple[str, str]]:
+    """For each task version that has run: the hash of the prompt it ran with, and the run.
+
+    The first real run to get an output from a task version freezes its prompt. A mock run
+    or a failed call produced nothing a later run could be compared with, so neither counts.
+    """
+    frozen: dict[tuple[str, int], tuple[str, str]] = {}
+    for summary in list_runs(results_dir):  # oldest first
+        records = run_dir(results_dir, summary.run_id) / "records.jsonl"
+        if summary.config.mock or not records.is_file():
+            continue
+        for record in read_jsonl(records, RunRecord):
+            if record.error is None:
+                key = (record.task_id, record.task_version)
+                frozen.setdefault(key, (record.prompt_sha256, summary.run_id))
+    return frozen
+
+
 def find_run(
     results_dir: Path, run_id: str | None, model_ids: Collection[str] = ()
 ) -> tuple[RunSummary, list[RunRecord]]:

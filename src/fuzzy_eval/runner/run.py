@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from fuzzy_eval.config import REPO_ROOT, ConfigError, Defaults, ModelRegistry, ModelSpec
-from fuzzy_eval.io.data_repo import DataRepo, inside_harness
-from fuzzy_eval.io.results import run_dir, write_json
+from fuzzy_eval.io.data_repo import DataPathError, DataRepo, inside_harness
+from fuzzy_eval.io.results import frozen_prompts, run_dir, write_json
 from fuzzy_eval.runner import context
 from fuzzy_eval.runner.client import Client, ClientError
 from fuzzy_eval.runner.cost import call_cost
@@ -157,9 +157,25 @@ def plan_run(
         raise RunError("--n must be at least 1")
 
     runnable, skipped = select_tasks(loaded, suite)
+    try:
+        frozen = frozen_prompts(loaded.repo.results_dir)
+    except DataPathError:
+        frozen = {}  # the examples inside this repository keep no results
     tasks: list[Task] = []
     drafts: list[_Draft] = []
     for task in runnable:
+        ran_with, ran_in = frozen.get(task.key, (None, None))
+        if ran_with is not None and ran_with != context.sha256_text(task.prompt):
+            # A prompt is frozen once it has run: outputs are only compared within a version.
+            reason = (
+                f"its prompt has changed since run {ran_in}, which ran this version; "
+                f"give the changed task a new version (version: {task.version + 1}) "
+                "or put the prompt back"
+            )
+            skipped.append(
+                SkippedTask(task_id=task.id, task_version=task.version, reasons=[reason])
+            )
+            continue
         try:
             docs = context.documents(loaded, task)
         except context.ContextError as exc:
