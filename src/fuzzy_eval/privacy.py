@@ -16,6 +16,9 @@ HOOK_MARKER = "fuzzy-eval privacy guard"
 #: The commit-msg hook looks for this text in a checkout's copy of this file. Hooks are shared
 #: by every working tree, and one whose harness predates the message check cannot run it.
 MESSAGE_CHECK_MARKER = "privacy guard: commit messages are checked"
+#: The same, for refusing to check without the data directory, and for the check at push time.
+REQUIRE_DATA_MARKER = "privacy guard: a hook refuses to check without the data directory"
+PUSH_CHECK_MARKER = "privacy guard: pushes are checked"
 
 #: Said when a finding sits on a line of the message file that git may have written itself.
 GIT_WROTE_ADVICE = (
@@ -26,48 +29,108 @@ GIT_WROTE_ADVICE = (
     "`git commit -F <file>`, and leave out `-v`."
 )
 
-PRE_COMMIT_HOOK = f"""#!/bin/sh
-# {HOOK_MARKER}. Installed by `fe privacy-check --install-hook`.
-# It blocks a commit whose staged changes contain private data (SPEC section 3).
-top=$(git rev-parse --show-toplevel) || exit 1
-if [ ! -f "$top/src/fuzzy_eval/privacy.py" ]; then
-    # Hooks are shared by every working tree; one without the harness has nothing to run.
-    exit 0
-fi
-if ! command -v uv >/dev/null 2>&1; then
-    echo "privacy guard: uv was not found, so the check could not run. Commit blocked." >&2
-    exit 1
-fi
-cd "$top" || exit 1
-exec uv run --quiet fe privacy-check --staged
-"""
+#: Said when a push is refused. What is already made is fixed by making it again.
+PUSH_ADVICE = (
+    "A finding that starts with a commit's short name is in that commit. A later commit that "
+    "removes the text does not take it out of what is sent: rewrite the commit itself, with "
+    "`git commit --amend` for the last one or `git rebase -i` for an earlier one. A finding in "
+    "a tag is fixed by making the tag again, and one in the name of a branch or tag by pushing "
+    "under another name."
+)
 
-COMMIT_MSG_HOOK = f"""#!/bin/sh
+
+#: Said with it when the remote has branches or tags that were never fetched here.
+NOT_FETCHED_ADVICE = (
+    "The remote holds commits this repository has not fetched, so commits it already has may "
+    "have been read here as new. Run `git fetch` and push again: what the remote has is then "
+    "left out."
+)
+
+
+def _hook(blocks: str, stops: str, cannot_run: str, command: str) -> str:
+    """A hook script. `cannot_run` is the shell test for a checkout that has no such check."""
+    return f"""#!/bin/sh
 # {HOOK_MARKER}. Installed by `fe privacy-check --install-hook`.
-# It blocks a commit whose message contains private data (SPEC section 3).
+# It blocks {blocks} (SPEC section 3).
+blocked() {{
+    echo "privacy guard: $1, so the check could not run. {stops} blocked." >&2
+    exit 1
+}}
+command -v grep >/dev/null 2>&1 || blocked "grep was not found"
 top=$(git rev-parse --show-toplevel) || exit 1
-if ! grep -qs "{MESSAGE_CHECK_MARKER}" "$top/src/fuzzy_eval/privacy.py"; then
+here=$(git rev-parse --absolute-git-dir) || exit 1
+# Told where the repository or the working tree is (`--git-dir`, `--work-tree`, or the
+# variables they set), git can take another directory for the working tree: the one it was
+# started in, or a folder inside the real one. The harness is not found from there, and
+# stepping aside would let anything through. So git is asked again without being told, from
+# where this hook runs, and must find the same repository with the same top.
+found() (
+    unset GIT_DIR GIT_WORK_TREE
+    git rev-parse "$1" 2>/dev/null
+)
+[ "$(found --absolute-git-dir)" = "$here" ] && [ "$(found --show-toplevel)" = "$top" ] ||
+    blocked "git was not started from a working tree of this repository"
+harness="$top/src/fuzzy_eval/privacy.py"
+if {cannot_run}; then
     # Hooks are shared by every working tree; one without the harness, or with a harness
-    # that cannot check a message yet, has nothing to run.
+    # that cannot make this check yet, has nothing to run.
     exit 0
 fi
-if ! command -v uv >/dev/null 2>&1; then
-    echo "privacy guard: uv was not found, so the check could not run. Commit blocked." >&2
-    exit 1
+command -v uv >/dev/null 2>&1 || blocked "uv was not found"
+# A harness that can refuse to check without the data directory is asked to.
+strict=
+if grep -qs "{REQUIRE_DATA_MARKER}" "$harness"; then
+    strict=--require-data
 fi
-case "$1" in
-    /*) message=$1 ;;
-    *) message=$PWD/$1 ;;
-esac
-cd "$top" || exit 1
-exec uv run --quiet fe privacy-check --message "$message"
+{command}
 """
 
-#: Hook name to its script and the line to add by hand when someone else's hook is in the way.
-#: `pre-commit` sees the staged files; only `commit-msg` is given the message.
+
+PRE_COMMIT_HOOK = _hook(
+    "a commit whose staged changes contain private data",
+    "Commit",
+    '[ ! -f "$harness" ]',
+    'cd "$top" || exit 1\nexec uv run --quiet fe privacy-check $strict --staged',
+)
+
+COMMIT_MSG_HOOK = _hook(
+    "a commit whose message contains private data",
+    "Commit",
+    f'! grep -qs "{MESSAGE_CHECK_MARKER}" "$harness"',
+    'case "$1" in\n'
+    "    /*) message=$1 ;;\n"
+    "    *) message=$PWD/$1 ;;\n"
+    "esac\n"
+    'cd "$top" || exit 1\n'
+    'exec uv run --quiet fe privacy-check $strict --message "$message"',
+)
+
+# git gives this hook the remote's name, then the address the push goes to, and one line on
+# standard input for each branch or tag. The address is what says where the commits will be.
+PRE_PUSH_HOOK = _hook(
+    "a push that would send a commit holding private data",
+    "Push",
+    f'! grep -qs "{PUSH_CHECK_MARKER}" "$harness"',
+    'cd "$top" || exit 1\nexec uv run --quiet fe privacy-check $strict --push "$2"',
+)
+
+#: Hook name to its script and what to do when someone else's hook is in the way.
+#: `pre-commit` sees the staged files and only `commit-msg` is given the message. `pre-push`
+#: sees every commit about to be sent, however it was made.
 HOOKS = {
-    "pre-commit": (PRE_COMMIT_HOOK, "uv run fe privacy-check --staged"),
-    "commit-msg": (COMMIT_MSG_HOOK, 'uv run fe privacy-check --message "$1"'),
+    "pre-commit": (
+        PRE_COMMIT_HOOK,
+        "add `uv run fe privacy-check --require-data --staged` to it by hand",
+    ),
+    "commit-msg": (
+        COMMIT_MSG_HOOK,
+        'add `uv run fe privacy-check --require-data --message "$1"` to it by hand',
+    ),
+    "pre-push": (
+        PRE_PUSH_HOOK,
+        'add `uv run fe privacy-check --require-data --push "$2"` to it by hand, '
+        "before anything that reads its standard input",
+    ),
 }
 
 #: git puts a copy of the diff below this line when asked to show it in the message editor.
@@ -209,14 +272,17 @@ class PrivateTerms:
                 found[Finding(path, line, rule, " ".join(match.group(0).split()))] = None
         return list(found)
 
-    def scan_name(self, path: str) -> list[Finding]:
-        """Private IDs and denylisted terms in a file's own path, which is as public as its text."""
+    def scan_name(self, path: str, what: str = "the file name") -> list[Finding]:
+        """Private IDs and denylisted terms in a name, which is as public as any text.
+
+        The name is a file's own path, or what a branch or tag is called.
+        """
         found: dict[tuple[str, str], Finding] = {}
         # The path as written, then with its apostrophes dropped: `O'Brien.md` names "OBrien".
         for written in (path, _drop_apostrophes(path)):
             for rule, pattern in self._loose_patterns:
                 for match in pattern.finditer(written):
-                    detail = f"{match.group(0)} (in the file name)"
+                    detail = f"{match.group(0)} (in {what})"
                     found.setdefault(
                         (rule, _drop_apostrophes(match.group(0))), Finding(path, None, rule, detail)
                     )
@@ -261,14 +327,34 @@ def private_ids(data_dir: Path) -> set[str]:
     return ids
 
 
-def _git(repo: Path, *args: str) -> bytes:
+def _git(
+    repo: Path, *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+) -> bytes:
+    """Run git in the repository and return what it prints.
+
+    Objects are read as they are stored. `git replace` changes what git shows in their place,
+    and a push sends the stored ones.
+    """
     try:
         return subprocess.run(
-            ["git", "-C", str(repo), *args], check=True, capture_output=True
+            ["git", "--no-replace-objects", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            input=stdin,
+            env=env,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
-        detail = getattr(exc, "stderr", b"") or str(exc).encode()
-        raise PrivacyError(f"git {' '.join(args)} failed: {detail.decode().strip()}") from exc
+        detail = _text(getattr(exc, "stderr", b"") or str(exc).encode()).strip()
+        raise PrivacyError(without_credentials(f"git {' '.join(args)} failed: {detail}")) from exc
+
+
+def without_credentials(text: str) -> str:
+    """Text with the user name and password taken out of any address in it."""
+    return re.sub(r"://[^/@\s]+@", "://", text)
+
+
+def _text(content: bytes) -> str:
+    return content.decode("utf-8", errors="replace")
 
 
 def _names(output: bytes) -> list[str]:
@@ -340,18 +426,258 @@ def lines_git_wrote(text: str) -> set[int]:
     return written
 
 
+#: An object ID as git writes it in full: 40 hex digits, or 64 in a SHA-256 repository.
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_SUBMODULE, _DELETED = "160000", "000000"
+#: Header fields of a commit or a tag that hold hashes or a signature, not names.
+_NO_NAMES = frozenset({"tree", "parent", "object", "type", "gpgsig", "gpgsig-sha256"})
+#: How a line begins that starts a signature, as git knows them.
+_SIGNATURE_STARTS = (
+    "-----BEGIN PGP SIGNATURE-----",
+    "-----BEGIN PGP MESSAGE-----",
+    "-----BEGIN SIGNED MESSAGE-----",
+    "-----BEGIN SSH SIGNATURE-----",
+)
+#: What the remote is asked under, so that git connects to the address of the push itself.
+#: See `_remote_has`.
+_PUSH_ADDRESS = "the-address-of-this-push"
+
+
+@dataclass(frozen=True)
+class PushedRef:
+    """One line of what git gives a pre-push hook: a branch or tag, here and on the remote."""
+
+    local_ref: str
+    local_id: str
+    remote_ref: str
+    remote_id: str
+
+
+@dataclass(frozen=True)
+class PushCheck:
+    """What a push would send, as read.
+
+    `not_fetched` counts what the remote's branches and tags point at that this repository
+    does not have. Nothing can be said about what those hold, so commits the remote has
+    already may have been read as new.
+    """
+
+    findings: list[Finding]
+    commits: int
+    not_fetched: int = 0
+
+
+def _absent(object_id: str) -> bool:
+    """git writes all zeros for a branch or tag that one side does not have."""
+    return set(object_id) == {"0"}
+
+
+def pushed_refs(lines: str) -> list[PushedRef]:
+    """Read what git gives a pre-push hook on standard input."""
+    refs = []
+    for line in lines.split("\n"):
+        if not line:
+            continue
+        # The source comes first, as it was typed, and `HEAD^{/Fix the loader}` is a source.
+        fields = line.rsplit(" ", 3)
+        if len(fields) != 4 or not all(_OBJECT_ID.fullmatch(field) for field in fields[1::2]):
+            raise PrivacyError(
+                f"a line git gave the pre-push hook cannot be read: {line!r}. It should be "
+                "`<local ref> <local id> <remote ref> <remote id>`"
+            )
+        refs.append(PushedRef(*fields))
+    return refs
+
+
+def check_push(repo: Path, terms: PrivateTerms, address: str, lines: str) -> PushCheck:
+    """Scan what a push would send.
+
+    `address` is where the push goes and `lines` names what it sends, both as git gives them
+    to a pre-push hook. Every commit the remote does not have is read on its own: its
+    message, who wrote it, and the name and contents of each file it adds or changes. A commit
+    that puts private text in and a later one that takes it out are both sent, so the state of
+    the last commit says nothing about the ones before it. The name of each branch or tag is
+    read too, and an annotated tag itself.
+    """
+    refs = [ref for ref in pushed_refs(lines) if not _absent(ref.local_id)]
+    if not refs:
+        return PushCheck([], 0)  # taking a branch or tag off the remote sends nothing
+    found: dict[Finding, None] = {}
+    commits: dict[str, None] = {}
+    has, not_fetched = _remote_has(repo, address)
+    for ref in refs:
+        found.update(
+            dict.fromkeys(terms.scan_name(ref.remote_ref, what="the name of the branch or tag"))
+        )
+        in_tags, kind = _scan_tags(repo, terms, ref)
+        if kind != "commit":
+            # git sends it all the same, and `git rev-list` would list nothing to read.
+            raise PrivacyError(
+                f"{ref.remote_ref} points at a {kind}, not a commit, and this check reads "
+                "commits only, so it cannot say that the push is clean"
+            )
+        found.update(dict.fromkeys(in_tags))
+        commits.update(dict.fromkeys(_commits_to_send(repo, ref.local_id, has)))
+    blobs: dict[str, list[Finding]] = {}
+    for commit in commits:
+        found.update(dict.fromkeys(_scan_commit(repo, terms, commit, blobs)))
+    return PushCheck(list(found), len(commits), not_fetched)
+
+
+def _remote_has(repo: Path, address: str) -> tuple[list[str], int]:
+    """The commits the remote's branches and tags point at now, as far as this repository has
+    them, and how many things they point at that it does not have.
+
+    The remote is asked. The branches last fetched from it are a copy that goes stale: once
+    its address changes, or a branch is moved back or deleted there, they name commits the
+    remote does not hold, and a push would send those unread.
+    """
+    # git gave the hook the address with every `insteadOf` and `pushInsteadOf` rule applied.
+    # Handed back as it is, git would apply `insteadOf` to it again and could ask a different
+    # repository. git rewrites an address once, so a rule made for this one command writes
+    # the address in place of a name that no other rule is for.
+    rules = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    env = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": str(rules + 1),
+        f"GIT_CONFIG_KEY_{rules}": f"url.{address}.insteadOf",
+        f"GIT_CONFIG_VALUE_{rules}": _PUSH_ADDRESS,
+    }
+    try:
+        listed = _git(repo, "ls-remote", _PUSH_ADDRESS, env=env)
+    except PrivacyError as exc:
+        raise PrivacyError(
+            f"could not ask the remote what it has, so the push was not checked. {exc}"
+        ) from exc
+    # Each line is `<ID>\t<name>`. A name can hold a character that `splitlines` or `split`
+    # breaks at, and what follows it would be taken for an ID.
+    first = {line.partition("\t")[0] for line in os.fsdecode(listed).split("\n")}
+    ids = sorted(i for i in first if _OBJECT_ID.fullmatch(i))
+    if not ids:
+        return [], 0
+    known = _git(repo, "cat-file", "--batch-check", stdin="\n".join(ids).encode() + b"\n")
+    kinds = [line.split()[1] for line in os.fsdecode(known).splitlines()]
+    here = [i for i, kind in zip(ids, kinds, strict=True) if kind == "commit"]
+    return here, kinds.count("missing")
+
+
+def _commits_to_send(repo: Path, tip: str, has: list[str]) -> list[str]:
+    """The commits a push of this branch or tag would add to the remote, oldest first."""
+    asked = "\n".join([tip, *(f"^{commit}" for commit in has)]).encode() + b"\n"
+    return os.fsdecode(_git(repo, "rev-list", "--reverse", "--stdin", stdin=asked)).split()
+
+
+def _scan_tags(repo: Path, terms: PrivateTerms, ref: PushedRef) -> tuple[list[Finding], str]:
+    """Findings in the annotated tags a push sends, and the kind of object they lead to.
+
+    An annotated tag is an object of its own, and may point at another such tag. What is
+    pushed is a commit when there is no annotated tag at all.
+    """
+    found: list[Finding] = []
+    label = f"tag {ref.remote_ref.removeprefix('refs/tags/')}"
+    object_id = ref.local_id
+    while (kind := os.fsdecode(_git(repo, "cat-file", "-t", object_id)).strip()) == "tag":
+        raw = _text(_git(repo, "cat-file", "tag", object_id))
+        found += _scan_object(terms, label, raw)
+        object_id = re.search(r"^object ([0-9a-f]+)$", raw, re.MULTILINE).group(1)
+        label += "'s inner tag"
+    return found, kind
+
+
+def _scan_object(terms: PrivateTerms, label: str, raw: str) -> list[Finding]:
+    """Private data in a commit or an annotated tag, as git stores it.
+
+    The message is read, and each header field that can hold a name: who wrote it, what a tag
+    is called inside (which stays when the tag is renamed), and a signed tag that a merge
+    carries along.
+    """
+    header, _, message = raw.partition("\n\n")
+    fields = [field.partition(" ")[::2] for field in re.split(r"\n(?! )", header)]
+    if any(key == "tag" for key, _ in fields):
+        message = _without_signature(message)
+    found = terms.scan(f"{label} message", message)
+    for key, value in fields:
+        value = value.replace("\n ", "\n")  # a field of several lines, as it was before folding
+        if key == "mergetag":
+            found += _scan_object(terms, f"{label} merged tag", value)
+        elif key not in _NO_NAMES:
+            what = "name inside the tag" if key == "tag" else key
+            in_field = terms.scan("", value)
+            found += [Finding(f"{label} {what}", None, f.rule, f.detail) for f in in_field]
+    return found
+
+
+def _without_signature(message: str) -> str:
+    """A tag's message with the lines of its signature left empty. Their letters are not words.
+
+    The signature is what git itself takes for one: the block that begins at the last line
+    starting the way a signature does. Lines before it are text, whatever they look like, and
+    so is anything after the block's last line.
+    """
+    lines = message.split("\n")
+    starts = [n for n, line in enumerate(lines) if line.startswith(_SIGNATURE_STARTS)]
+    if not starts:
+        return message
+    after = next(
+        (n + 1 for n in range(starts[-1], len(lines)) if lines[n].startswith("-----END ")),
+        len(lines),
+    )
+    lines[starts[-1] : after] = [""] * (after - starts[-1])
+    return "\n".join(lines)
+
+
+def _scan_commit(
+    repo: Path, terms: PrivateTerms, commit: str, blobs: dict[str, list[Finding]]
+) -> list[Finding]:
+    """Private data in one commit. `blobs` remembers file contents already read."""
+    short = commit[:7]
+    found = _scan_object(terms, f"{short} commit", _text(_git(repo, "cat-file", "commit", commit)))
+    for name, mode, blob in _changed_files(repo, commit):
+        in_file = [*scan_path(name), *terms.scan_name(name)]
+        if mode != _SUBMODULE:
+            if blob not in blobs:
+                blobs[blob] = terms.scan(name, _text(_git(repo, "cat-file", "blob", blob)))
+            in_file += blobs[blob]
+        found += [Finding(f"{short}:{name}", f.line, f.rule, f.detail) for f in in_file]
+    return found
+
+
+def _changed_files(repo: Path, commit: str) -> list[tuple[str, str, str]]:
+    """The name, mode and content ID of each file a commit adds or changes.
+
+    For a merge that is each file that differs from every parent: what the merge itself adds.
+    What it only carries over belongs to a parent, which is read as a commit of its own unless
+    the remote already has it.
+    """
+    # A setting the repository holds must not change the list: a submodule marked to be
+    # ignored is still listed. (No setting makes `git diff-tree` join two names as a rename.)
+    listed = _git(
+        repo,
+        "diff-tree",
+        *("-r", "-z", "--root", "--ignore-submodules=none", "--no-commit-id"),
+        *("-c", commit),
+    ).split(b"\0")
+    files = []
+    for entry, name in zip(listed[::2], listed[1::2], strict=False):
+        # `:<old mode> <new mode> <old ID> <new ID> <status>`, with one more colon, mode and
+        # ID for each parent after the first. The last mode and ID are the commit's own.
+        fields = os.fsdecode(entry).split()
+        parents = len(fields[0]) - len(fields[0].lstrip(":"))
+        mode, blob = fields[parents], fields[2 * parents + 1]
+        if mode != _DELETED:
+            files.append((os.fsdecode(name), mode, blob))
+    return files
+
+
 def install_hooks(repo: Path) -> list[Path]:
-    """Write the pre-commit and commit-msg hooks. A hook that is not ours is left alone."""
+    """Write the pre-commit, commit-msg and pre-push hooks. One that is not ours is left alone."""
     written: list[Path] = []
     in_the_way: list[str] = []
     for name, (script, by_hand) in HOOKS.items():
         raw = os.fsdecode(_git(repo, "rev-parse", "--git-path", f"hooks/{name}")).strip()
         hook = Path(raw) if Path(raw).is_absolute() else repo / raw
         if hook.exists() and HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
-            in_the_way.append(
-                f"{hook} already exists and was not written by fuzzy-eval; "
-                f"add `{by_hand}` to it by hand"
-            )
+            in_the_way.append(f"{hook} already exists and was not written by fuzzy-eval; {by_hand}")
             continue
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text(script, encoding="utf-8")

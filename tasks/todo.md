@@ -635,3 +635,373 @@ Each line says what must be true, then how it was shown.
   named.
 - File names in decomposed Unicode were not tried on Linux.
 - No real model call has been made yet.
+
+# Part four: hooks that refuse, a check at push time, and the cap
+
+The owner asked for three things after reading the limits listed in part three. An independent
+review of the first version then showed that the push check trusted this clone's record of the
+remote's branches, which goes stale, and that it read less than a push sends. The check was
+rebuilt to ask the remote, and rows 17.16 to 17.29 were added. Each finding was first
+reproduced with a failing test.
+
+## Plan
+
+- [x] F16. The hooks refuse when `FUZZY_EVAL_DATA` is not set where git runs, instead of
+  checking paths only. `fe privacy-check --require-data` is how they ask for that. The plain
+  command, which CI runs without private data, is unchanged.
+- [x] F17. A `pre-push` hook and `fe privacy-check --push REMOTE` check every commit a push
+  would send that the remote does not have: its message, and the names and contents of the
+  files it adds or changes. The name of the branch or tag is checked, and so is the message of
+  an annotated tag. This covers commits that no commit-time hook saw.
+- [x] F18. `max_run_usd` goes from 25 to 35, in the config and in `PHASE1.md`.
+- [x] F19. Fix what the review found: ask the remote what it has, read everything a push
+  sends, and close the ways a hook could pass without checking.
+
+## Rubric, graded
+
+Each line says what must be true, then how it was shown. Tests are in `tests/test_privacy.py`
+unless another file is named. "Real git" is the end-to-end run described under Z.3.
+
+**F16. Refusing without the data path**
+
+- [x] 16.1 With `--require-data` and no `FUZZY_EVAL_DATA`, the command exits 2, says the
+  variable is not set and what to do, and never prints "passed". This holds for the file
+  check, the staged check, the message check and the push check. PASS:
+  `test_cli_require_data_refuses_to_check_without_a_data_directory` (4 cases).
+- [x] 16.2 With `--require-data` and a data directory, the result is the same as without it.
+  PASS: `test_cli_require_data_changes_nothing_when_there_is_a_data_directory`.
+- [x] 16.3 Without the flag, a missing variable still gives a pass with a note (the CI case).
+  PASS: `test_cli_passes_on_this_repo_without_a_data_directory`,
+  `test_cli_message_check_without_a_data_directory_says_nothing_private_was_checked`.
+- [x] 16.4 Each hook passes `--require-data` in a checkout whose harness knows the flag, and
+  not in one whose harness predates it. The hooks directory is shared between working trees.
+  PASS: `test_hooks_tell_a_harness_that_can_to_refuse_without_the_data_path`,
+  `test_commit_msg_hook_hands_over_the_message_and_blocks_when_the_check_fails`,
+  `test_pre_push_hook_hands_over_what_is_pushed_and_blocks_when_the_check_fails`.
+- [x] 16.5 A real `git commit`, through the real hooks and command, is refused when the
+  variable is unset and goes through when it is set. PASS: real git, for a commit and a push.
+
+**F17. The check at push time**
+
+- [x] 17.1 A term in a commit that a later commit removes is still found, with the commit
+  named. The last commit being clean is not enough. PASS:
+  `test_push_reads_every_commit_the_remote_lacks`; real git.
+- [x] 17.2 A term in a commit message is found, with the commit and the line named. PASS:
+  `test_push_reads_commit_messages`; real git.
+- [x] 17.3 A term in the name of a file a commit adds is found. A results path or a `.env`
+  file is found with no private data at all. PASS:
+  `test_push_reads_file_names_and_the_rules_that_need_no_private_data`.
+- [x] 17.4 Commits the remote already has are not read again. PASS:
+  `test_push_does_not_read_again_what_the_remote_has`.
+- [x] 17.5 A term in the name of the branch or tag being pushed is found. PASS:
+  `test_push_reads_the_name_of_the_branch_or_tag` (2 cases); real git.
+- [x] 17.6 A term in an annotated tag's message is found. PASS:
+  `test_push_reads_the_message_of_an_annotated_tag`; real git.
+- [x] 17.7 Deleting a branch or tag on the remote checks nothing and passes. PASS:
+  `test_push_that_deletes_a_branch_reads_nothing`; real git.
+- [x] 17.8 What a merge commit itself adds is found. What it only carries from a parent the
+  remote already has is not reported again. PASS: `test_push_reads_what_a_merge_itself_adds`,
+  `test_push_does_not_report_what_a_merge_only_carries`.
+- [x] 17.9 Changed by the review. A push to a remote given by its address is checked like one
+  given by name, and the first commit of a repository is read. PASS:
+  `test_push_to_an_address_is_checked_like_a_push_to_a_name`,
+  `test_push_reads_the_first_commit_of_a_repository`; real git. The case of a remote that is
+  ahead of this clone moved to 17.18.
+- [x] 17.10 A commit that deletes a file, and one that holds a file that is not text, are read
+  without error. PASS:
+  `test_push_reads_a_commit_that_deletes_a_file_and_a_file_that_is_not_text`.
+- [x] 17.11 A line from git that cannot be understood stops the check with an error. PASS:
+  `test_push_stops_on_a_line_it_cannot_read` (5 cases).
+- [x] 17.12 The command prints each finding, says how to fix a commit, a tag or a name that is
+  already made, and exits 1. A clean push exits 0 and says how many commits were read. PASS:
+  `test_cli_checks_a_push`.
+- [x] 17.13 Changed by the review: the hook hands the command the address the push goes to,
+  not the remote's name. It hands over git's lines, blocks the push when the check fails, and
+  does nothing in a working tree whose harness cannot check a push. PASS:
+  `test_pre_push_hook_hands_over_what_is_pushed_and_blocks_when_the_check_fails`,
+  `test_pre_push_hook_does_nothing_where_no_harness_can_check_a_push` (the main working tree
+  and a second one).
+- [x] 17.14 `--install-hook` writes all three hooks and leaves alone one it did not write.
+  PASS: `test_hooks_install_and_one_that_is_not_ours_is_left_alone`,
+  `test_cli_installs_the_hooks`.
+- [x] 17.15 With real git, the real hooks and the real command: a commit made with
+  `--no-verify`, one made by `git cherry-pick`, and one made by `git rebase` are each stopped
+  at push, and a clean push goes through. PASS: real git, which also covers a fast-forward
+  merge, a merge commit and a clean `git revert`.
+
+Rows added by the review:
+
+- [x] 17.16 The remote is asked what it has on every push. This clone's record of the remote's
+  branches is not used: a commit taken off the remote from somewhere else, and everything when
+  the remote's address now leads to an empty repository, is read again. PASS:
+  `test_push_asks_the_remote_what_it_has`; real git, both cases.
+- [x] 17.17 A push is refused when the remote cannot be asked. A push that only deletes asks
+  nothing. What is said about the failure does not repeat a password from the address. PASS:
+  `test_push_stops_when_the_remote_cannot_be_asked`,
+  `test_an_address_is_shown_without_its_password`.
+- [x] 17.18 Where the remote holds commits that were never fetched here, nothing they might
+  hold is ruled out, and a refused push says to fetch. After a fetch they are left out. PASS:
+  `test_push_reads_all_of_the_history_when_the_remote_holds_commits_not_fetched_here`,
+  `test_cli_checks_a_push`; real git.
+- [x] 17.19 Every branch and tag in one push is read, not only the last. PASS:
+  `test_push_reads_every_branch_and_tag_sent_at_once`.
+- [x] 17.20 A commit is read as it is stored, whatever `git replace` shows in its place. PASS:
+  `test_push_reads_a_commit_that_git_was_told_to_replace`; real git.
+- [x] 17.21 A source written with spaces, such as `HEAD^{/Fix the loader}`, is read. PASS:
+  `test_push_reads_a_source_written_with_spaces`; real git.
+- [x] 17.22 Who wrote and who committed a commit are read. PASS:
+  `test_push_reads_who_wrote_a_commit`; real git.
+- [x] 17.23 The name stored inside an annotated tag is read, so renaming the tag does not
+  hide it. A tag inside a tag is read and says which one it is. PASS:
+  `test_push_reads_the_name_inside_a_tag_and_a_tag_inside_a_tag`; real git.
+- [x] 17.24 A signed tag that a merge carries is read, and the letters of a signature are not
+  taken for words. PASS: `test_push_reads_a_signed_tag_that_a_merge_carries`.
+- [x] 17.25 A submodule is listed even where git is set to ignore it, and only its name is
+  read. PASS: `test_push_reads_only_the_name_of_a_submodule`.
+- [x] 17.26 A tag that points at a file or a folder is refused, because git would send it and
+  the check reads commits only. PASS:
+  `test_push_refuses_a_tag_that_points_at_a_file_or_a_folder`; real git.
+- [x] 17.27 The hooks block when `uv` or `grep` is not found, and when git was started with
+  only `--git-dir` from a directory that is not a working tree of this repository. PASS:
+  `test_hooks_block_when_a_tool_they_need_is_missing` (2 cases),
+  `test_hooks_block_a_commit_when_git_was_started_outside_the_working_tree` and the same
+  test for a push; real git.
+- [x] 17.28 The line to add to someone else's hook asks for `--require-data` too, and the one
+  for `pre-push` says to put it before anything that reads standard input. PASS:
+  `test_hooks_install_and_one_that_is_not_ours_is_left_alone`.
+- [x] 17.29 The command reads what git hands it, and prints a finding, where a name is not
+  text in any encoding. `--message` with `--push` is refused like the other pairs. Run at a
+  terminal, `--push` says the hook runs it instead of waiting. PASS:
+  `test_cli_push_check_run_by_hand_says_the_hook_runs_it`,
+  `test_cli_prints_a_finding_in_a_file_whose_name_is_not_text`,
+  `test_cli_message_check_fails_clearly_on_a_missing_file_or_mixed_options`.
+
+**F18. The cap**
+
+- [x] 18.1 `load_defaults()` gives 35, and `PHASE1.md` says 35. PASS:
+  `test_defaults_carry_the_phase_1_values` in `tests/test_config.py`; `PHASE1.md` step 2.
+- [x] 18.2 No test depends on the old figure except the one that pins the default. PASS: the
+  three assertions in `tests/test_runner.py` that named 25 now read the default.
+
+**Across the change**
+
+- [x] Z.1 Each new behaviour fails a test when it is broken. PASS: 71 changes were made to the
+  finished code, one at a time, and `tests/test_privacy.py` was run after each. 70 failed a
+  test. The one that did not swaps `!= 4` for `< 4` where a line is split into at most four
+  parts, so it changes nothing the code can do.
+- [x] Z.2 `ruff check`, `ruff format --check` and the whole suite pass offline. PASS: 369
+  tests, 325 before this change; `tests/test_privacy.py` holds 136 of them.
+- [x] Z.3 `fe privacy-check` passes on this repository with the real private data and without
+  it, and the real hooks pass this branch's own commits and its push. PASS for the file check
+  (64 files, no findings; without the data path, a pass with the note) and for the commits,
+  each of which went through the installed hooks. The push of this branch is the first run of
+  the `pre-push` hook against the hosting site, and comes after this file is committed: its
+  result is in the pull request. Real git: a script clones this repository, commits the work
+  under test, installs the hooks, and makes 37 commits and pushes against a second repository
+  with invented terms, three of them from a second working tree. All 37 ended as expected.
+  Two of them are limits shown on purpose: `git push --no-verify`, and a working tree whose
+  harness is older than the push check.
+- [x] Z.4 `SPEC.md` section 3 and the README say what the hooks now do and what still gets
+  past them. PASS: both rewritten in this change.
+
+## Review
+
+An independent reviewer read the first version of this change and tried to break it. It was
+given the code and the request, not the author's conclusions. It confirmed the refusal without
+the data path, the reading of merges, renames and deletions, and the hook scripts under `sh`
+and `dash`. It found the faults below.
+
+1. **A stale record of the remote let commits through unread.** The first version left out
+   what the last fetch said the remote had. After the remote's address changed, or a branch
+   was moved back or deleted there, that record named commits the remote no longer held, and
+   git sent them while the check read nothing. Fixed in 17.16 to 17.18: the remote is asked.
+2. **The line to add to someone else's hook did not refuse without the data path.** Fixed in
+   17.28.
+3. **`git replace` hid a commit.** The check read the replacement and git sent the original.
+   Fixed in 17.20.
+4. **A push started with `--git-dir` from another directory was not checked.** The hook took
+   that directory for a working tree with no harness and stepped aside. Fixed in 17.27.
+5. **A source with a space in it stopped the check with an error.** Fixed in 17.21.
+6. **Sent and never read:** the name inside a tag, a tag inside a tag, who wrote a commit, and
+   a signed tag carried by a merge. Fixed in 17.22 to 17.24.
+7. **Four behaviours no test held:** only the last branch of a push being read, only the
+   outer tag's message being read, the remote's own commit being ignored, and `--message`
+   with `--push` being accepted. The first, second and fourth now have tests (17.19, 17.23,
+   17.29). The third went away with the code it was in.
+8. **The advice was wrong for a finding in a name or a tag.** It now says what to do for each
+   (17.12).
+9. Smaller: a submodule set to be ignored was skipped (17.25), the hooks passed when `grep`
+   was missing (17.27), and a name that is not text could stop the output (17.29).
+
+**Decisions made where the request was silent.**
+
+1. The push check asks the remote once on every push. That is one more connection, and a push
+   is refused when the remote cannot be reached for it. Reading less on the word of a local
+   record was the fault in finding 1.
+2. Where the remote has something this clone never fetched, the check reads more, not less,
+   and says to fetch.
+3. A whole file a commit touches is read, not only the lines it adds, as the staged check does.
+4. Text in a signature is not read. Its letters are not words, and a match there could not be
+   fixed.
+5. The plain `fe privacy-check`, which CI runs, still passes with a note when the variable is
+   not set. Only the hooks ask for the refusal.
+
+**Not covered.**
+
+- `git push --no-verify`, a git client that does not run hooks, and anything written on the
+  hosting site. A pull request's title and description are still read by hand.
+- A working tree whose harness is older than a check, or that has none: the hooks step aside
+  there, because they are shared by every working tree.
+- `--install-hook` run from an older checkout puts that checkout's older hooks back.
+- A `FUZZY_EVAL_DATA` that points at some other directory.
+- Text that is not UTF-8.
+- A tag that points at a file or a folder is refused, not read.
+- A bare repository gets git's own error from the hook and nothing clearer.
+- Not tried: a partial clone, Windows, and a remote that hides some of its branches from
+  `git ls-remote`.
+
+**Closed from the list in part three.** Commits made by commands that run no commit hook are
+now read at push time. The hooks refuse where `FUZZY_EVAL_DATA` is not set. One real model
+call has since been made, by the owner's decision; nothing else in that list has changed.
+
+# Part five: the second review of the push check
+
+A second independent reviewer was given the rebuilt check of part four and tried to break it.
+It reported after the pull request was opened, so this part is more commits on the same
+branch. Each fault below was first reproduced with a failing test. Where this part and part
+four say different things, this part is the current one.
+
+## Plan
+
+- [x] F20. The hooks block wherever git's idea of the working tree is not the real one,
+  whether or not a harness is found there.
+- [x] F21. The remote is asked at the address git gives the hook, used as it is.
+- [x] F22. What the remote lists is read by the separators git writes.
+- [x] F23. Of a tag, only the signature git itself would find is left unread.
+- [x] F24. Tests for the behaviours the review found that no test held.
+
+## Rubric, graded
+
+Tests are in `tests/test_privacy.py`. "Real git" is the end-to-end run under Z.3.
+
+**F20. Where the hooks run**
+
+- [x] 20.1 Started in a folder of the checkout with `--git-dir`, by a full or a relative
+  path, or with `GIT_WORK_TREE` naming such a folder, each of the three hooks blocks and says
+  why. No check is reached, nothing is committed and nothing is pushed. PASS:
+  `test_hooks_block_when_git_was_told_where_the_repository_or_the_working_tree_is` (five
+  ways, each hook); real git (three cases).
+- [x] 20.2 Started from outside with relative `--git-dir` and `--work-tree`, a push is blocked
+  with the same reason. Before, it failed inside the check with an error from git. A commit
+  started that way is checked as usual, because git moves into the working tree first. PASS:
+  the same test; real git (three cases).
+- [x] 20.3 The usual ways still pass: from the top, from a folder, through a linked path, from
+  a second working tree, and inside `git rebase --exec`. A working tree with no harness, or
+  with an older one, is still stepped aside for. PASS:
+  `test_hooks_do_nothing_in_a_checkout_without_the_harness` and
+  `test_pre_push_hook_does_nothing_where_no_harness_can_check_a_push`, unchanged; real git
+  (nine cases).
+
+**F21. Which repository is asked**
+
+- [x] 21.1 With fetching set to go to a mirror (`insteadOf`) and pushing to the remote itself
+  (`pushInsteadOf`), the remote is asked and not the mirror, so a commit the mirror already
+  has is still read. PASS: `test_push_asks_the_address_it_was_given_and_no_other`; real git.
+- [x] 21.2 `--push` takes the address. A remote's name is not looked up, because a name is
+  where git fetches from. PASS: the same test.
+- [x] 21.3 Settings handed to git in the environment stay in force when the remote is asked.
+  PASS: the same test.
+- [x] 21.4 A remote that cannot be reached still stops the push, and no password is shown.
+  PASS: `test_push_stops_when_the_remote_cannot_be_asked`, unchanged.
+
+**F22. Reading what the remote lists**
+
+- [x] 22.1 A branch on the remote whose name holds U+2028, followed by `HEAD` or by the ID of
+  a commit, rules nothing out. PASS:
+  `test_push_reads_what_the_remote_lists_one_line_at_a_time`; real git.
+- [x] 22.2 A commit the remote holds only under an annotated tag is left out. A tag on a file
+  there rules nothing out and stops nothing. PASS:
+  `test_push_leaves_out_what_the_remote_holds_under_a_tag_only`; real git.
+
+**F23. Signatures and header fields**
+
+- [x] 23.1 In a tag's message: a line that only looks like the start of a signature hides
+  nothing; text signed inside the message is read; text after the signature is read and its
+  line number is right; a signature quoted before the real one is read as text; a signature
+  that is cut short runs to the end. Each of the four ways git knows a signature to begin is
+  left unread. PASS: `test_push_leaves_out_of_a_tag_only_the_signature_git_would_find` (ten
+  tags); real git.
+- [x] 23.2 A commit's message is read whole, whatever it looks like. Its signature, which is a
+  header field, is not read, and its `encoding` field is. PASS:
+  `test_push_reads_all_of_a_commit_message_and_where_a_link_points`,
+  `test_push_reads_every_header_field_but_a_hash_or_a_signature`.
+- [x] 23.3 Where a link points is read. PASS: the first of those two tests.
+
+**Across the change**
+
+- [x] Z.1 Each new behaviour fails a test when it is broken. PASS: 29 changes were made to the
+  code this part touched, one at a time. 26 failed a test. Three change nothing git can do:
+  splitting an ID from a name at any space, since an ID has none; taking any first field for
+  an ID, since git writes nothing else there; and leaving out a tag the remote lists as if it
+  were a commit, since `git rev-list` follows a tag to its commit and ignores one on a file.
+  The 71 changes of part four were made to that part's code and were not run again.
+- [x] Z.2 `ruff check`, `ruff format --check` and the whole suite pass offline. PASS: 375
+  tests, 369 before this part; `tests/test_privacy.py` holds 142 of them.
+- [x] Z.3 Real git: the script of part four now makes 53 commits and pushes, 16 of them new.
+  All 53 ended as expected. With the real private data, `fe privacy-check` passes on this
+  repository (64 files, no findings). The hooks were installed again from this code, and this
+  part's commits and its push go through them. The installed `pre-push` hook was also run by
+  hand against the hosting site with the lines git would give it, and passed.
+- [x] Z.4 `SPEC.md` section 3 and the README say what changed and what is still not seen.
+  PASS: both updated in this part.
+
+## Review
+
+What the second reviewer found, most severe first.
+
+1. **Started in a folder of the checkout with `--git-dir`, every hook stepped aside.** git
+   took the folder for the whole working tree, no harness was found there, and the hook's own
+   test for "is this a working tree of this repository" still passed. A commit and a push
+   went through unchecked. Fixed in 20.1: the top git reports is compared too, in every case.
+2. **The remote that was asked was not always the one pushed to.** The address git gives the
+   hook was handed back to git, which rewrote it a second time. With a mirror set for
+   fetching, the mirror was asked. Fixed in 21.1.
+3. **In a tag's message, everything from the first `-----BEGIN` line of any kind was left
+   unread.** Fixed in 23.1.
+4. **A branch name on the remote could add a commit to leave out.** It needs someone who can
+   push to the remote. Fixed in 22.1.
+5. **A clean push with relative `--git-dir` and `--work-tree` failed with an error from
+   git.** It is now blocked with a reason (20.2).
+6. **Seven changes left every test passing.** Four now fail a test (22.2, 23.2, 23.3). Three
+   were to code that is gone: `--no-renames`, which no setting makes necessary for
+   `git diff-tree`; `GIT_COMMON_DIR` in the hook; and the `--` before the address.
+
+**Decisions made where the request was silent.**
+
+1. Where git's idea of the working tree is wrong, the hooks block. They do not look for the
+   real top and carry on: the index and the paths git handed over belong to the other idea.
+2. `--push` takes only the address. Looking a name up would ask where git fetches from.
+3. The `encoding` field is read like any other. Only hashes and signatures are not.
+
+**Not covered, added to the list in part four.**
+
+- A push option (`git push -o`). git does not give it to the hook.
+- `core.hooksPath` set after the hooks were installed: git then runs none of the three.
+- A remote that needs a setting made for it by name (`remote.<name>.uploadpack`,
+  `remote.<name>.proxy`) cannot be asked, and the push is refused.
+- git older than 2.31 cannot be told which address to ask, and every push is refused.
+- A relative `FUZZY_EVAL_DATA` is read from the top of the working tree, where the hooks run.
+- A header line that git does not write, in a commit made by hand, is read after its first
+  word only.
+- A binary file is read as text. This is as it was before this change, for the staged check
+  too. Measured with invented IDs: 20 two-character IDs gave 11 findings in 100,000 random
+  bytes and none in 10,000; 20 three-character IDs gave one in 1,000,000. So a large binary
+  file is likely to be refused though it holds nothing private. What to look for in such a
+  file is the owner's decision and is not changed here.
+
+**What the reviewer reports held up.** These are its findings, not checks made here: a linked
+working tree; a detached HEAD; a push to `.`; a remote with 5,000 branches; a shallow clone;
+`--follow-tags`, `--tags`, `--mirror`, notes, a tag pushed to a branch name and two push
+addresses; a merge that adds text of its own, a merge of three, a file replaced by a folder,
+and names with a line break, a quote or a byte that is not text; commits and tags made by
+hand with extra header fields, no blank line, or CRLF.
