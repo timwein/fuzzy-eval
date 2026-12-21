@@ -1005,3 +1005,65 @@ working tree; a detached HEAD; a push to `.`; a remote with 5,000 branches; a sh
 addresses; a merge that adds text of its own, a merge of three, a file replaced by a folder,
 and names with a line break, a quote or a byte that is not text; commits and tags made by
 hand with extra header fields, no blank line, or CRLF.
+
+# Part six: the plan for the checkability module
+
+The owner supplied `CHECKABILITY.md`, a plan for the module that measures the explanation
+capability, and asked for the changes it lists for `SPEC.md` to be written there now, each
+marked "planned, not built". Nothing is built in this part: no code, test, example or config
+file changes.
+
+## Plan
+
+- [x] G1. `CHECKABILITY.md` is at the top of the repository, unchanged.
+- [x] G2. `SPEC.md` section 4.1 names the module value, the grading method, the task fields
+  and the planned validation.
+- [x] G3. `SPEC.md` section 7 has one row for the module's scores.
+- [x] G4. `SPEC.md` section 9 lists the module's commands.
+
+## Rubric, graded
+
+- [x] G1.1 The file is the owner's, byte for byte. PASS: `cmp` against the file supplied
+  (SHA-256 begins `8a3dc9c4710b`).
+- [x] G2.1 Section 4.1 has the `module` value, the grading method, the six fields and the
+  three validation faults of the plan's section 3. PASS: each name was read out of the plan
+  and found in the added lines.
+- [x] G3.1 Section 7's new row names the seven scores of the plan's section 6, with the
+  interval, the floor of 12 items and the rule that preference is never used. PASS: the same
+  check.
+- [x] G4.1 Section 9 lists the six commands of the plan's section 7 as the plan writes them.
+  PASS: the same check.
+- [x] G5.1 Each addition says "planned, not built", and so does each of the six command
+  lines. PASS: nine marks in 23 added lines.
+- [x] G5.2 No existing line of `SPEC.md` changed. PASS: 23 lines added in three places, none
+  removed. The task block of 4.1 still shows the schema as built.
+- [x] G5.3 Nothing was built. PASS: only `CHECKABILITY.md`, `SPEC.md` and this file differ
+  from `main`. `Module("checkability")` and `GradingMethod("answer_key")` are still refused,
+  and `fe validate` fails a copy of the example task given either.
+- [x] G5.4 `ruff check`, `ruff format --check` and the whole suite pass offline. PASS: 375
+  tests, as before.
+- [x] G5.5 With the real private data, `fe privacy-check` passes on this repository. PASS: 66
+  files, no findings. This part's commits and its push go through the hooks, and the pull
+  request's title and description were checked with `--message`.
+
+## Review
+
+**Decisions made where the request was silent.**
+
+1. The task block of section 4.1 is left as the schema the code accepts. The planned values
+   sit in a marked paragraph under it and move into the block when the module is built.
+2. `SPEC.md` gives the fields and scores in short form. Generation, classification, judging,
+   the gate and the owner's decisions stay in the plan.
+3. Section 10's list of later phases is not changed.
+
+**Open points for the owner.** None of these is settled here.
+
+- The plan's grading method is `answer_key`; `SPEC.md` already has `answer_key_judge`. The
+  plan does not say whether these are one method or two.
+- The plan writes `answer_key.final` and `answer_key.steps`; the schema as built has
+  `grading.answer_key`. The plan does not say where the new fields sit.
+- The plan's commands take `--module`. `fe run` takes `--suite` today, and `fe judge run` is
+  itself not built.
+- `SPEC.md` still describes the explanation round: the `explanation_round` module, section
+  6.3, its scoring row and phase 2. The plan does not say whether the new module replaces it.
+- The plan points at `DASHBOARD.md` section 3. That file is not in this repository.
